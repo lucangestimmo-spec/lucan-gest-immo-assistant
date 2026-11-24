@@ -35,4 +35,21 @@ return [
         ],
     ],
 
+    /*
+    | Contacts Google (People API), en lecture seule, pour retrouver une adresse.
+    | INACTIF tant que GOOGLE_CONTACTS_ENABLED n'est pas à true.
+    | Un jeton de rafraîchissement OAuth par boîte (portée contacts.readonly
+    | et contacts.other.readonly), obtenu une fois depuis le compte Gmail concerné.
+    */
+    'google_contacts' => [
+        'enabled' => (bool) env('GOOGLE_CONTACTS_ENABLED', false),
+        'client_id' => env('GOOGLE_CONTACTS_CLIENT_ID'),
+        'client_secret' => env('GOOGLE_CONTACTS_CLIENT_SECRET'),
+        'refresh_tokens' => [
+            'lucan_horizon' => env('GOOGLE_CONTACTS_TOKEN_LUCAN_HORIZON'),
+            'guillaume_lucan_immo' => env('GOOGLE_CONTACTS_TOKEN_GUILLAUME_LUCAN_IMMO'),
+            'guichbret' => env('GOOGLE_CONTACTS_TOKEN_GUICHBRET'),
+        ],
+    ],
+
 ];

@@ -29,6 +29,8 @@ class MailSafetyTest extends TestCase
             'injection' => ['UID SEARCH', "SINCE 01-Jan-2026\r\nA1 STORE 1 +FLAGS (\\Deleted)"],
             'recherche contact incohérente' => ['UID SEARCH', 'OR FROM "doremus" TO "autre"'],
             'recherche contact avec guillemet' => ['UID SEARCH', 'OR FROM "a" ALL "a" TO "a"'],
+            'recherche contact Cc incohérente' => ['UID SEARCH', 'OR OR FROM "eva" TO "eva" CC "autre"'],
+            'recherche contact Cc injection' => ['UID SEARCH', 'OR OR FROM "eva" TO "eva" CC "eva" ALL'],
         ];
     }
 
@@ -45,6 +47,7 @@ class MailSafetyTest extends TestCase
         ReaderMailbox::assertAllowed('UID SEARCH', 'SINCE 15-Nov-2026');
         ReaderMailbox::assertAllowed('UID SEARCH', 'X-GM-THRID 1784');
         ReaderMailbox::assertAllowed('UID SEARCH', 'OR FROM "doremus" TO "doremus"');
+        ReaderMailbox::assertAllowed('UID SEARCH', 'OR OR FROM "eva" TO "eva" CC "eva"');
         $this->assertTrue(true);
     }
 

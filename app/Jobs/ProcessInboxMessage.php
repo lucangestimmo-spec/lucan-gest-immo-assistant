@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Agents\Chef;
+use App\Mailbox\ComposeFlow;
 use App\Mailbox\MailActions;
 use App\Models\InboxMessage;
 use App\Models\Task;
@@ -21,6 +22,9 @@ class ProcessInboxMessage implements ShouldQueue
     public int $tries = 3;
 
     public array $backoff = [30, 120];
+
+    // La recherche de contact interroge 3 boîtes IMAP : au-delà des 60 s par défaut, le worker était tué (24/11).
+    public int $timeout = 240;
 
     public function __construct(public InboxMessage $message) {}
 
@@ -84,6 +88,12 @@ class ProcessInboxMessage implements ShouldQueue
                 DraftStrategy::dispatch($text);
 
                 return 'Réponses reçues. Je rédige la stratégie v1, elle arrive dans quelques instants.';
+
+            case 'mail_address':
+                Awaiting::clear();
+
+                // null : pas d'adresse dans le message, il part au Chef.
+                return app(ComposeFlow::class)->provideAddress((int) $awaiting['mail'], $text);
 
             case 'mail_fix':
                 Awaiting::clear();

@@ -12,6 +12,7 @@ use App\Agents\Tools\Tool;
 use App\Agents\Tools\UpdateTask;
 use App\Agents\Tools\UpsertDossier;
 use App\Models\InboxMessage;
+use App\Models\TelegramFile;
 use App\Services\Claude;
 use App\Services\TaskActions;
 
@@ -45,7 +46,7 @@ class Chef
             new UpsertDossier,
             new SaveAsset,
             new SearchMemory,
-            app(ComposeMail::class),
+            app(ComposeMail::class)->forMessage($message),
         ];
 
         return collect($tools)->keyBy(fn (Tool $t) => $t->name())->all();
@@ -77,11 +78,15 @@ class Chef
     {
         $text = (string) $message->content;
 
-        return match ($message->type) {
-            'photo' => "[Photo jointe, message #{$message->id}] ".$text,
-            'document' => "[Document joint, message #{$message->id}] ".$text,
-            default => $text !== '' ? $text : '[message vide]',
-        };
+        if (in_array($message->type, ['photo', 'document'], true)) {
+            $file = TelegramFile::where('inbox_message_id', $message->id)->first();
+            $label = $message->type === 'photo' ? 'Photo jointe' : 'Document joint';
+            $ref = $file ? "{$label} F{$file->id} « {$file->file_name} »" : $label;
+
+            return "[{$ref}, message #{$message->id}] ".$text;
+        }
+
+        return $text !== '' ? $text : '[message vide]';
     }
 
     private function system(): string
@@ -101,9 +106,10 @@ Règles :
 4. Un report exige une nouvelle date, un abandon exige une raison. S'il manque l'une ou l'autre, pose la question.
 5. N'invente jamais un fait, une date ou un chiffre. Si le message est vraiment ambigu, pose une seule question courte au lieu de deviner.
 6. Pour une question sur ses idées ou ses dossiers, utilise search_memory avant de répondre.
-7. Pour écrire un nouveau mail à quelqu'un, appelle compose_mail : l'assistant retrouve l'adresse, rédige et présente le mail avec les boutons Envoyer / Corriger. Ne rédige jamais toi-même un mail dans ta réponse et ne dis jamais que tu ne peux pas l'envoyer. Si l'outil propose plusieurs contacts possibles, demande lequel ; s'il n'en trouve aucun, demande l'adresse.
+7. Pour écrire un nouveau mail à quelqu'un (« envoie ça à Eva », « écris à Quentin »), appelle compose_mail une seule fois : l'outil retrouve l'adresse, rattache le fichier reçu, pose lui-même les questions (choix du contact, du fichier, adresse inconnue) et présente l'aperçu avec le bouton ✅ Envoyer. Ne rédige jamais toi-même un mail dans ta réponse et ne dis jamais que tu ne peux pas l'envoyer. Ne propose et n'invente jamais d'adresse mail.
 8. Tutoie Guillaume.
 9. Réponse finale : une à trois lignes en français, texte brut sans markdown, qui confirment ce qui a été enregistré avec les numéros. Exemple : « Idée #12 enregistrée. Tâche #34 : appeler le notaire, jeu. 14/11 10h00. »
+10. Pièces jointes : ne dis jamais qu'un fichier est joint, ou qu'un mail est envoyé, si le résultat d'un outil ne le confirme pas mot pour mot. Les fichiers reçus sont conservés par l'assistant (numéros F…), tu n'as pas à les lire.
 PROMPT;
     }
 }

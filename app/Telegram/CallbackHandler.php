@@ -2,6 +2,7 @@
 
 namespace App\Telegram;
 
+use App\Mailbox\ComposeFlow;
 use App\Mailbox\MailActions;
 use App\Models\StrategyVersion;
 use App\Models\Task;
@@ -15,10 +16,12 @@ use App\Services\Telegram;
  *   s:{id}:ok | no | show                      (propositions de stratégie)
  *   m:{draftId}:send | fix | self | skip | done (réponses aux mails)
  *   v:{mailId}:draft | seen                    (mail sans réponse proposée)
+ *   ct:{mailId}:{index|x}                      (choix du destinataire d'un nouveau mail)
+ *   pj:{mailId}:{fileId|all}                   (choix de la pièce jointe)
  */
 class CallbackHandler
 {
-    public function __construct(private Telegram $telegram, private TaskActions $actions, private MailActions $mails) {}
+    public function __construct(private Telegram $telegram, private TaskActions $actions, private MailActions $mails, private ComposeFlow $compose) {}
 
     public function handle(array $callback): void
     {
@@ -34,6 +37,8 @@ class CallbackHandler
             't' => $this->task((int) $id, (string) $action),
             's' => $this->strategy((int) $id, (string) $action),
             'm' => $this->mails->handleDraft((int) $id, (string) $action),
+            'ct' => $this->compose->chooseContact((int) $id, (string) $action),
+            'pj' => $this->compose->chooseFile((int) $id, (string) $action),
             'v' => $action === 'draft' ? $this->mails->requestDraft((int) $id) : $this->mails->markSeen((int) $id),
             default => null,
         };

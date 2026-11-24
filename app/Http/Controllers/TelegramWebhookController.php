@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\DownloadTelegramFile;
 use App\Jobs\ProcessInboxMessage;
 use App\Models\InboxMessage;
 use App\Services\Telegram;
 use App\Telegram\CallbackHandler;
 use App\Telegram\CommandHandler;
+use App\Telegram\FileStore;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,7 +17,7 @@ use Illuminate\Http\Request;
  */
 class TelegramWebhookController extends Controller
 {
-    public function __invoke(Request $request, Telegram $telegram, CommandHandler $commands, CallbackHandler $callbacks): JsonResponse
+    public function __invoke(Request $request, Telegram $telegram, CommandHandler $commands, CallbackHandler $callbacks, FileStore $files): JsonResponse
     {
         $secret = (string) config('assistant.telegram.webhook_secret');
         if ($secret === '' || ! hash_equals($secret, (string) $request->header('X-Telegram-Bot-Api-Secret-Token'))) {
@@ -60,6 +62,18 @@ class TelegramWebhookController extends Controller
             $inbox->update(['routed_to' => 'voice', 'processed_at' => now()]);
 
             return $this->ok();
+        }
+
+        // Document ou photo : conservé (getFile) pour pouvoir être joint à un mail.
+        if (in_array($type, ['photo', 'document'], true) && isset($update['message'])) {
+            $file = $files->register($inbox, $message);
+            if ($file) {
+                $hasCaption = trim((string) $inbox->content) !== '';
+                DownloadTelegramFile::dispatch($file, ! $hasCaption);
+                if (! $hasCaption) {
+                    return $this->ok(); // Le job confirme la réception (nom + taille).
+                }
+            }
         }
 
         $text = (string) $inbox->content;

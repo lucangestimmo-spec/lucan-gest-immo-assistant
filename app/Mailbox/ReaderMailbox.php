@@ -117,7 +117,9 @@ final class ReaderMailbox
      */
     public function searchContact(string $term): array
     {
-        return $this->search('OR FROM '.self::quote($term).' TO '.self::quote($term));
+        $q = self::quote($term);
+
+        return $this->search("OR OR FROM {$q} TO {$q} CC {$q}");
     }
 
     /** @return list<int> */
@@ -267,7 +269,7 @@ final class ReaderMailbox
             throw new ImapException('Retour à la ligne interdit dans une commande IMAP');
         }
 
-        if ($command === 'UID SEARCH' && ! preg_match('/^(SINCE \d{2}-[A-Z][a-z]{2}-\d{4}|X-GM-THRID \d+|OR FROM "([A-Za-z0-9@._\'-]{2,60})" TO "\2")$/', $arguments)) {
+        if ($command === 'UID SEARCH' && ! preg_match('/^(SINCE \d{2}-[A-Z][a-z]{2}-\d{4}|X-GM-THRID \d+|OR FROM "([A-Za-z0-9@._\'-]{2,60})" TO "\2"|OR OR FROM "([A-Za-z0-9@._\'-]{2,60})" TO "\3" CC "\3")$/', $arguments)) {
             throw new ImapException("Recherche IMAP non autorisée : {$arguments}");
         }
 

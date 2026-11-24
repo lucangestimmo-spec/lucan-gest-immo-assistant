@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Task;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 /**
  * Client minimal de la Telegram Bot API (sans dépendance).
@@ -52,6 +53,28 @@ class Telegram
             'message_id' => $messageId,
             'reply_markup' => ['inline_keyboard' => []],
         ]);
+    }
+
+    /**
+     * Télécharge un fichier envoyé au bot : getFile, puis lien de téléchargement.
+     * La Bot API limite ce téléchargement à 20 Mo.
+     *
+     * @throws RuntimeException
+     */
+    public function downloadFile(string $fileId): string
+    {
+        $file = $this->call('getFile', ['file_id' => $fileId]);
+        if (! is_array($file) || empty($file['file_path'])) {
+            throw new RuntimeException('Telegram refuse de fournir ce fichier (getFile). Au-delà de 20 Mo, le bot ne peut pas le télécharger.');
+        }
+
+        $token = config('assistant.telegram.token');
+        $response = Http::timeout(120)->get("https://api.telegram.org/file/bot{$token}/{$file['file_path']}");
+        if (! $response->successful()) {
+            throw new RuntimeException("Téléchargement du fichier Telegram impossible (HTTP {$response->status()}).");
+        }
+
+        return $response->body();
     }
 
     public function setWebhook(string $url, string $secret): mixed

@@ -138,10 +138,14 @@ class MailAgent
             ->map(fn ($m) => '- '.$m->received_at?->format('d/m/Y').' « '.$m->subject.' » : '.mb_substr((string) $m->body_text, 0, 600))
             ->implode("\n");
 
+        $files = $mail->attachments();
         $prompt = 'DESTINATAIRE : '.($mail->from_name ? "{$mail->from_name} <{$mail->from_email}>" : $mail->from_email)."\n"
             .'BOÎTE D\'ENVOI : '.$mail->boxAddress().' ('.config("mailboxes.boxes.{$mail->box}.role").")\n"
             ."DATE : ".now()->translatedFormat('l d F Y')."\n"
-            .'OBJET SOUHAITÉ : '.($mail->subject ?: '(à proposer)')."\n\n"
+            .'OBJET SOUHAITÉ : '.($mail->subject ?: '(à proposer)')."\n"
+            .'PIÈCES JOINTES : '.($files->isEmpty()
+                ? 'AUCUNE. N\'écris ni « ci-joint », ni « en pièce jointe », ni « je vous joins ».'
+                : $files->map(fn ($f) => $f->file_name)->implode(', ').' (déjà jointes au mail : tu peux les annoncer).')."\n\n"
             ."CONSIGNE DE GUILLAUME\n{$mail->body_text}"
             .($history ? "\n\nDERNIERS MAILS REÇUS DE CE CONTACT\n{$history}" : '');
         if ($previous) {

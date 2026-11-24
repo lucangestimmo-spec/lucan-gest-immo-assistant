@@ -33,6 +33,9 @@ return [
     // Au-delà de ce nombre de reports, le Chef propose de découper ou déléguer.
     'postpone_alert_after' => 3,
 
+    // Un fichier envoyé au bot reste candidat comme pièce jointe pendant ce délai (minutes).
+    'attachment_window_minutes' => 60,
+
     // Nombre d'échanges récents donnés au Chef comme contexte de conversation.
     'chef_history' => 6,
 ];

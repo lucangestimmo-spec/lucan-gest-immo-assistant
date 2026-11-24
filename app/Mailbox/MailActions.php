@@ -29,13 +29,13 @@ class MailActions
         $e = fn ($v) => Telegram::e((string) $v);
 
         if ($mail->direction === 'sortant' && $draft) {
-            $lines = ['<b>Nouveau mail'.($draft->version > 1 ? " (v{$draft->version})" : '').'</b>'];
-            $lines[] = 'À : '.$e($mail->sender());
-            $lines[] = 'Depuis : '.$e($mail->boxAddress());
-            $lines[] = 'Objet : '.$e($draft->subject);
-            $lines[] = "\n".$e(MailAgent::preview($draft));
+            $lines = ['<b>Nouveau mail — aperçu avant envoi</b>'.($draft->version > 1 ? " (v{$draft->version})" : '')];
+            $lines = array_merge($lines, $this->previewLines($mail, $draft));
+            $block = Attachments::blockReason($mail, $draft);
             $this->telegram->send(implode("\n", $lines), [
-                [['text' => 'Envoyer', 'callback_data' => "m:{$draft->id}:send"], ['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]],
+                $block
+                    ? [['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]]
+                    : [['text' => '✅ Envoyer', 'callback_data' => "m:{$draft->id}:send"], ['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]],
                 [['text' => 'Annuler', 'callback_data' => "m:{$draft->id}:skip"]],
             ]);
 
@@ -73,16 +73,60 @@ class MailActions
                 ['text' => 'Ignorer', 'callback_data' => "m:{$draft->id}:skip"],
             ]];
         } else {
-            $lines[] = "\n<b>Réponse proposée</b>".($draft->version > 1 ? " (v{$draft->version})" : '')
-                .' — à '.$e($draft->to_email).', depuis '.$e($mail->boxAddress()).' :';
-            $lines[] = $e(MailAgent::preview($draft));
+            $lines[] = "\n<b>Réponse proposée — aperçu avant envoi</b>".($draft->version > 1 ? " (v{$draft->version})" : '');
+            $lines = array_merge($lines, $this->previewLines($mail, $draft));
+            $block = Attachments::blockReason($mail, $draft);
             $buttons = [
-                [['text' => 'Envoyer', 'callback_data' => "m:{$draft->id}:send"], ['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]],
+                $block
+                    ? [['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]]
+                    : [['text' => '✅ Envoyer', 'callback_data' => "m:{$draft->id}:send"], ['text' => 'Corriger', 'callback_data' => "m:{$draft->id}:fix"]],
                 [['text' => 'Je réponds moi-même', 'callback_data' => "m:{$draft->id}:self"], ['text' => 'Ignorer', 'callback_data' => "m:{$draft->id}:skip"]],
             ];
         }
 
         $this->telegram->send(implode("\n", $lines), $buttons);
+    }
+
+    /**
+     * Aperçu obligatoire avant tout envoi : De, À (adresse complète), Objet, Corps, 📎 pièces jointes,
+     * et le blocage « ⚠️ Pièce jointe manquante » le cas échéant.
+     *
+     * @return list<string>
+     */
+    public function previewLines(MailMessage $mail, MailDraft $draft): array
+    {
+        $e = fn ($v) => Telegram::e((string) $v);
+        $to = $draft->to_email;
+        if ($mail->from_name && strtolower((string) $mail->from_email) === strtolower($to)) {
+            $to = "{$mail->from_name} <{$to}>";
+        }
+
+        $lines = [
+            'De : '.$e(config('mailboxes.sender_name').' <'.$mail->boxAddress().'>'),
+            'À : '.$e($to),
+            'Objet : '.$e($draft->subject),
+            '',
+            $e(MailAgent::preview($draft)),
+            '',
+        ];
+
+        $files = $mail->attachments();
+        if ($files->isEmpty()) {
+            $lines[] = '📎 Aucune pièce jointe';
+        } else {
+            $lines[] = '📎 Pièces jointes ('.$files->count().') :';
+            foreach ($files as $file) {
+                $lines[] = '• '.$e($file->label());
+            }
+        }
+
+        if ($block = Attachments::blockReason($mail, $draft)) {
+            $lines[] = '';
+            $lines[] = '<b>'.$e($block).'</b>';
+            $lines[] = 'Envoi impossible : envoie le fichier ici pour le joindre, ou « Corriger » pour changer le texte.';
+        }
+
+        return $lines;
     }
 
     /** Clic sur un bouton « m:… ». Renvoie le texte de réponse, ou null pour ne rien dire. */
@@ -100,6 +144,12 @@ class MailActions
 
         switch ($action) {
             case 'send':
+                if ($block = Attachments::blockReason($mail, $draft)) {
+                    $this->telegram->send('<b>'.Telegram::e($block).'</b>'."\nRien n'a été envoyé.");
+                    $this->present($mail);
+
+                    return null;
+                }
                 try {
                     $this->sender->send($draft);
                 } catch (Throwable $e) {
@@ -110,7 +160,10 @@ class MailActions
                     return null;
                 }
 
-                return 'Envoyé à '.Telegram::e($draft->to_email).' depuis '.Telegram::e($mail->boxAddress()).'.';
+                $files = $mail->attachments();
+
+                return 'Envoyé à '.Telegram::e($draft->to_email).' depuis '.Telegram::e($mail->boxAddress())
+                    .($files->isEmpty() ? ', sans pièce jointe.' : ', avec 📎 '.Telegram::e($files->map(fn ($f) => $f->label())->implode(', ')).'.');
 
             case 'fix':
                 Awaiting::set('mail_fix', ['draft' => $draft->id], 60);

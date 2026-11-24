@@ -2,20 +2,27 @@
 
 namespace App\Agents\Tools;
 
-use App\Agents\MailAgent;
-use App\Mailbox\ContactFinder;
-use App\Mailbox\MailActions;
-use App\Models\MailMessage;
-use Illuminate\Support\Str;
+use App\Mailbox\ComposeFlow;
+use App\Models\InboxMessage;
+use RuntimeException;
 
 /**
- * Nouveau mail écrit à la demande de Guillaume : l'assistant retrouve l'adresse,
- * rédige, puis présente le mail sur Telegram avec Envoyer / Corriger.
- * Rien ne part sans le clic sur « Envoyer ».
+ * Nouveau mail écrit à la demande de Guillaume. La préparation (destinataire, pièces jointes,
+ * garde-fou, aperçu) est faite par ComposeFlow ; rien ne part sans le clic sur « ✅ Envoyer ».
  */
 class ComposeMail extends Tool
 {
-    public function __construct(private ContactFinder $contacts, private MailAgent $agent, private MailActions $actions) {}
+    private ?InboxMessage $request = null;
+
+    public function __construct(private ComposeFlow $flow) {}
+
+    /** Message Telegram de Guillaume qui contient la demande (pour ses pièces jointes). */
+    public function forMessage(InboxMessage $request): self
+    {
+        $this->request = $request;
+
+        return $this;
+    }
 
     public function name(): string
     {
@@ -24,16 +31,21 @@ class ComposeMail extends Tool
 
     public function description(): string
     {
-        return "Prépare un nouveau mail à envoyer au nom de Guillaume et le lui présente pour validation. Donne le nom ou l'adresse du destinataire et la consigne (ce que le mail doit dire ou demander). Si plusieurs contacts correspondent, l'outil renvoie la liste : demande alors à Guillaume lequel, puis rappelle l'outil avec l'adresse exacte.";
+        return "Prépare un nouveau mail au nom de Guillaume et lui en montre l'aperçu (De, À, Objet, Corps, pièces jointes) avec un bouton ✅ Envoyer. "
+            ."L'outil retrouve seul l'adresse du destinataire et rattache seul le fichier que Guillaume vient d'envoyer sur Telegram. "
+            ."Si plusieurs contacts ou fichiers correspondent, ou si aucun contact n'est trouvé, l'outil pose lui-même la question à Guillaume : n'invente jamais d'adresse. "
+            ."Ne dis jamais qu'un fichier est joint si le résultat de l'outil ne le liste pas.";
     }
 
     protected function properties(): array
     {
         return [
-            'destinataire' => ['type' => 'string', 'description' => 'Nom (« Quentin Doremus ») ou adresse mail du destinataire.'],
+            'destinataire' => ['type' => 'string', 'description' => "Nom de la personne seulement (« Eva », « Quentin Doremus ») ou son adresse mail. Pas de précisions ici : mets-les dans « contexte »."],
+            'contexte' => ['type' => 'string', 'description' => "Précisions pour la reconnaître : société, agence, ville (« agence d'Orange »)."],
             'consigne' => ['type' => 'string', 'description' => 'Ce que le mail doit dire ou demander, avec tous les détails donnés par Guillaume.'],
             'objet' => ['type' => 'string', 'description' => 'Objet souhaité, si Guillaume en donne un.'],
             'boite' => ['type' => 'string', 'enum' => array_keys((array) config('mailboxes.boxes')), 'description' => "Boîte d'envoi, seulement si Guillaume la précise."],
+            'pieces_jointes' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => "Numéros de fichiers (« F12 ») à joindre, seulement si Guillaume désigne un fichier précis. Sinon laisse vide : l'outil trouve le fichier."],
         ];
     }
 
@@ -44,50 +56,10 @@ class ComposeMail extends Tool
 
     public function handle(array $input): string
     {
-        $candidates = $this->contacts->find((string) $input['destinataire']);
-
-        if ($candidates === []) {
-            return "Aucun contact trouvé pour « {$input['destinataire']} » dans les mails des 3 boîtes. Demande son adresse mail à Guillaume.";
+        if (! $this->request) {
+            throw new RuntimeException('compose_mail appelé sans message Telegram de référence.');
         }
 
-        if (count($candidates) > 1 && ! filter_var($input['destinataire'], FILTER_VALIDATE_EMAIL)) {
-            $first = $candidates[0];
-            $second = $candidates[1];
-            // Un contact nettement plus fréquent que les autres est retenu d'office.
-            if ($first['count'] < 3 * max(1, $second['count'])) {
-                $list = collect($candidates)->map(fn ($c) => "- {$c['name']} <{$c['email']}> ({$c['count']} mails, dernier le {$c['last']})")->implode("\n");
-
-                return "Plusieurs contacts possibles :\n{$list}\nDemande à Guillaume lequel, puis rappelle compose_mail avec l'adresse exacte.";
-            }
-        }
-
-        $contact = $candidates[0];
-        $box = $input['boite'] ?? $contact['box'];
-        if (! config("mailboxes.boxes.{$box}")) {
-            $box = (string) array_key_first((array) config('mailboxes.boxes'));
-        }
-
-        $mail = MailMessage::create([
-            'message_id' => 'sortant-'.Str::uuid().'@assistant.lucan',
-            'direction' => 'sortant',
-            'box' => $box,
-            'seen_in' => [],
-            'from_email' => $contact['email'],   // pour un mail sortant : le destinataire
-            'from_name' => $contact['name'] ?: null,
-            'subject' => $input['objet'] ?? null,
-            'received_at' => now(),
-            'body_text' => (string) $input['consigne'],
-            'category' => 'nouveau_mail',
-            'needs_reply' => true,
-            'reply_channel' => 'email',
-            'status' => 'analyse',
-        ]);
-
-        $this->agent->draft($mail);
-        $this->actions->present($mail);
-
-        $to = $contact['name'] ? "{$contact['name']} <{$contact['email']}>" : $contact['email'];
-
-        return "Mail #{$mail->id} pour {$to} rédigé et présenté à Guillaume avec les boutons Envoyer / Corriger (depuis ".config("mailboxes.boxes.{$box}.address")."). Confirme-le-lui en une ligne, sans recopier le mail.";
+        return $this->flow->start($this->request, $input);
     }
 }
