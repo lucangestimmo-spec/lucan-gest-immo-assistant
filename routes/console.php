@@ -1,0 +1,108 @@
+<?php
+
+use App\Agents\MailAgent;
+use App\Agents\StrategyAgent;
+use App\Mailbox\MailFetcher;
+use App\Mailbox\MimeParser;
+use App\Mailbox\ReaderMailbox;
+use App\Services\RelanceService;
+use App\Services\Reports;
+use App\Services\Telegram;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
+use Illuminate\Support\Str;
+
+/* ---------- Commandes ---------- */
+
+Artisan::command('assistant:relances', function (RelanceService $relances) {
+    $this->info($relances->run().' relance(s) envoyée(s).');
+})->purpose('Envoie les rappels et relances de tâches dus');
+
+Artisan::command('assistant:point-du-jour', function (Reports $reports, Telegram $telegram) {
+    $telegram->send($reports->dailyBrief());
+})->purpose('Envoie le point du jour sur Telegram');
+
+Artisan::command('assistant:revue-hebdo', function (Reports $reports, Telegram $telegram) {
+    $telegram->send($reports->weeklyReview());
+})->purpose('Envoie la revue de la semaine sur Telegram');
+
+Artisan::command('assistant:synthese-mensuelle', function (StrategyAgent $agent, Telegram $telegram) {
+    $telegram->send($agent->monthlySynthesis());
+})->purpose('Envoie la synthèse mensuelle des opportunités');
+
+Artisan::command('assistant:webhook {--secret=}', function (Telegram $telegram) {
+    $secret = $this->option('secret') ?: config('assistant.telegram.webhook_secret');
+    if (! $secret) {
+        $secret = Str::random(48);
+        $this->warn("Aucun secret configuré. Ajoute dans .env : TELEGRAM_WEBHOOK_SECRET={$secret}");
+    }
+    $url = route('telegram.webhook');
+    $result = $telegram->setWebhook($url, $secret);
+    $this->info($result ? "Webhook enregistré : {$url}" : 'Échec, vérifie TELEGRAM_BOT_TOKEN et l\'URL HTTPS.');
+})->purpose('Déclare l\'URL du webhook auprès de Telegram');
+
+Artisan::command('assistant:test', function (Telegram $telegram) {
+    $telegram->send('Test : la liaison serveur → Telegram fonctionne.');
+    $this->info('Message de test envoyé.');
+})->purpose('Envoie un message de test sur Telegram');
+
+Artisan::command('assistant:mails {--depuis= : relire les N derniers jours (test)}', function (MailFetcher $fetcher) {
+    $days = $this->option('depuis');
+    foreach ($fetcher->run($days !== null ? (int) $days : null) as $box => $result) {
+        $this->line("{$box} : ".(is_int($result) ? "{$result} nouveau(x) mail(s)" : $result));
+    }
+})->purpose('Lit les boîtes mail et prépare les réponses à valider sur Telegram');
+
+Artisan::command('assistant:mails-apprendre {box? : clé de la boîte (toutes par défaut)}', function (MailAgent $agent, Telegram $telegram) {
+    $keys = $this->argument('box') ? [$this->argument('box')] : array_keys((array) config('mailboxes.boxes'));
+    foreach ($keys as $key) {
+        $this->info("— {$key}");
+        $mailbox = ReaderMailbox::forBox($key);
+        $mailbox->connect();
+        try {
+            $sent = $mailbox->specialFolder('\\Sent');
+            if (! $sent) {
+                $this->error('Dossier des messages envoyés introuvable (vérifie qu\'il est visible dans IMAP).');
+
+                continue;
+            }
+            $mailbox->examine($sent);
+            $uids = array_slice($mailbox->searchSince(now()->subDays(120)), -15);
+            $texts = [];
+            foreach ($uids as $uid) {
+                $text = MimeParser::parse($mailbox->fetchRaw($uid))->text;
+                // On garde le mail écrit, sans l'historique cité en dessous.
+                $text = preg_split('/\n(Le .{5,120} a écrit\s*:|On .{5,120} wrote:|-{2,} ?Message d.origine|De ?: .+\n.*Envoyé ?:|>)/u', $text)[0];
+                if (mb_strlen(trim($text)) > 40) {
+                    $texts[] = trim($text);
+                }
+            }
+        } finally {
+            $mailbox->logout();
+        }
+
+        if (count($texts) < 3) {
+            $this->warn('Pas assez de mails envoyés récents pour apprendre ('.count($texts).').');
+
+            continue;
+        }
+
+        $result = $agent->learnStyle($key, $texts);
+        $this->line("Signature :\n".($result['signature'] ?? '(aucune trouvée)'));
+        $this->line("Style :\n- ".implode("\n- ", $result['style']));
+        $telegram->send('<b>Boîte '.Telegram::e((string) config("mailboxes.boxes.{$key}.address"))."</b>\nSignature apprise :\n".Telegram::e($result['signature'] ?? '(aucune)')."\n\nStyle :\n- ".Telegram::e(implode("\n- ", $result['style'])));
+    }
+})->purpose('Apprend la signature et le style de chaque boîte à partir des mails envoyés');
+
+/* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */
+
+$tz = config('assistant.timezone');
+
+Schedule::command('assistant:relances')->everyFiveMinutes()->withoutOverlapping();
+Schedule::command('assistant:mails')->everyFiveMinutes()->withoutOverlapping(20);
+Schedule::command('assistant:point-du-jour')->dailyAt('07:30')->timezone($tz);
+Schedule::command('assistant:revue-hebdo')->weeklyOn(5, '17:00')->timezone($tz);
+Schedule::command('assistant:synthese-mensuelle')->monthlyOn(1, '08:00')->timezone($tz);
+
+// Traite la file d'attente sans superviseur (adapté à CloudPanel).
+Schedule::command('queue:work --stop-when-empty --max-time=55 --tries=3')->everyMinute()->withoutOverlapping();
