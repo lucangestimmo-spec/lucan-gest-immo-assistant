@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# Assistant Guillaume Lucan — déploiement sur le VPS (CloudPanel, site assistant.lucan-gest-immo.fr)
+#
+# À lancer en tant qu'utilisateur du site (lucan-gest-immo-assistant), depuis n'importe où :
+#   ~/htdocs/assistant.lucan-gest-immo.fr/deploy.sh          (demande confirmation si migrations)
+#   ~/htdocs/assistant.lucan-gest-immo.fr/deploy.sh --yes    (sans question)
+#
+# Étapes : contrôles → aperçu → maintenance → git pull → composer --no-dev → migrate --force
+#          → optimize → queue:restart → remise en ligne.
+# Pendant la maintenance, le webhook Telegram reçoit 503 : Telegram renvoie les
+# messages ensuite, rien ne se perd. Les tâches planifiées sautent leur passage.
+# Le .env n'existe que sur le serveur : ce script ne le crée ni ne le modifie.
+# Variables : PHP (défaut php8.4), COMPOSER (défaut composer), BRANCH (défaut main).
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+PHP="${PHP:-php8.4}"
+COMPOSER="${COMPOSER:-composer}"
+BRANCH="${BRANCH:-main}"
+ASSUME_YES=0
+[[ "${1:-}" == "--yes" ]] && ASSUME_YES=1
+
+cd "$(dirname "$(readlink -f "$0")")"
+
+step() { printf '\n\033[1;34m▶ %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
+
+# ── Contrôles préalables ────────────────────────────────────────────────────
+step "Contrôles"
+command -v "$PHP" >/dev/null || fail "$PHP introuvable (PHP=php8.x ./deploy.sh pour en choisir un autre)"
+command -v "$COMPOSER" >/dev/null || fail "$COMPOSER introuvable"
+[[ -f .env ]] || fail ".env absent : le recréer à partir de .env.example et de la sauvegarde"
+grep -qE '^APP_ENV=production$' .env || fail "APP_ENV doit valoir production dans .env"
+grep -qE '^APP_DEBUG=false$' .env    || fail "APP_DEBUG doit valoir false dans .env"
+grep -qE '^APP_KEY=base64:.{40,}$' .env || fail "APP_KEY absente ou invalide : reprendre celle de la sauvegarde, ne pas en générer"
+[[ "$(git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]] || fail "le serveur n'est pas sur la branche $BRANCH"
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    git status --short --untracked-files=no
+    fail "fichiers suivis modifiés sur le serveur : rien ne doit être édité ici"
+fi
+
+# ── Ce qui va arriver (avant toute coupure) ─────────────────────────────────
+step "Récupération de origin/$BRANCH"
+git fetch --prune origin
+INCOMING="$(git log --oneline "HEAD..origin/$BRANCH")"
+if [[ -z "$INCOMING" ]]; then
+    echo "   Déjà à jour ($(git log -1 --format='%h %s')). Rien à déployer."
+    exit 0
+fi
+echo "$INCOMING" | sed 's/^/   /'
+git merge-base --is-ancestor HEAD "origin/$BRANCH" \
+    || fail "le serveur a des commits absents de GitHub : pas d'avance rapide possible"
+
+# ── Maintenance ─────────────────────────────────────────────────────────────
+# En cas d'échec, le site reste en maintenance volontairement : corriger puis
+# relancer le script, ou « php8.4 artisan up » si l'on sait ce que l'on fait.
+step "Mise en maintenance"
+"$PHP" artisan down --retry=60 || true
+trap 'printf "\n\033[1;31m✖ Échec : le site est resté en maintenance.\033[0m\n" >&2' ERR
+
+step "Mise à jour du code"
+git pull --ff-only origin "$BRANCH"
+git log -1 --format='   %h %s (%an, %ad)' --date=short
+
+# post-autoload-dump lance filament:upgrade, qui republie les assets Filament
+# (ignorés par Git). Les assets Livewire, eux, sont suivis dans public/vendor/ :
+# après une mise à jour de Livewire, les republier sur le Mac et les committer.
+step "Dépendances PHP (sans dev)"
+"$COMPOSER" install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+
+# ── Migrations : affichées, puis confirmées ─────────────────────────────────
+step "Migrations"
+PENDING="$("$PHP" artisan migrate:status --pending 2>/dev/null | grep -E 'Pending' || true)"
+if [[ -z "$PENDING" ]]; then
+    echo "   Aucune migration en attente."
+else
+    echo "$PENDING"
+    if [[ $ASSUME_YES -eq 0 ]]; then
+        read -r -p "   Sauvegarde de la base faite ? Appliquer ces migrations [o/N] " answer
+        [[ "$answer" =~ ^[oOyY]$ ]] || fail "migrations non appliquées (site en maintenance)"
+    fi
+    "$PHP" artisan migrate --force
+fi
+
+step "Caches de production"
+"$PHP" artisan optimize:clear
+"$PHP" artisan optimize
+"$PHP" artisan filament:optimize
+
+step "Redémarrage du worker de file"
+# Le worker est relancé chaque minute par le planificateur (--stop-when-empty --max-time=55) :
+# queue:restart fait simplement terminer proprement celui qui tourne, avec l'ancien code.
+"$PHP" artisan queue:restart
+
+trap - ERR
+step "Remise en ligne"
+"$PHP" artisan up
+
+printf '\n\033[1;32m✔ Déploiement terminé.\033[0m Vérifier avec /jour sur Telegram.\n'
