@@ -23,8 +23,16 @@ PHP="${PHP:-php8.4}"
 COMPOSER="${COMPOSER:-composer}"
 BRANCH="${BRANCH:-main}"
 
+MAINTENANCE=0
 step() { printf '\n\033[1;34m▶ %s\033[0m\n' "$*"; }
-fail() { printf '\n\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
+# Tout arrêt dit pourquoi, et si le site est resté en maintenance.
+fail() {
+    printf '\n\033[1;31m✖ %s\033[0m\n' "$*" >&2
+    [[ $MAINTENANCE -eq 0 ]] || printf '\033[1;31m  Le site est resté en maintenance : corriger, puis ./deploy.sh --force.\033[0m\n' >&2
+    exit 1
+}
+# Commande en échec non prévue (set -e) : on affiche laquelle au lieu de sortir en silence.
+trap 'fail "échec ligne $LINENO (code $?) : $BASH_COMMAND"' ERR
 
 ASSUME_YES=0
 FORCE=0
@@ -45,10 +53,15 @@ OWNER="$(stat -c %U .)"
 [[ "$(id -un)" == "$OWNER" ]] || fail "à lancer en tant que $OWNER (propriétaire du site), pas $(id -un)"
 # Tout ce que git, composer et artisan réécrivent doit appartenir à l'utilisateur
 # du site, sinon l'échec arrive en pleine maintenance (ex. tempnam() de filament:upgrade).
-NOT_WRITABLE="$(find . -path ./node_modules -prune -o ! -writable -print 2>/dev/null | head -n 20)"
-if [[ -n "$NOT_WRITABLE" ]]; then
-    printf '%s\n' "$NOT_WRITABLE" | sed 's/^/   /'
-    fail "fichiers non modifiables par $OWNER (20 premiers ci-dessus) : en root, chown -R $OWNER:$OWNER $PWD"
+# .git : propriétaire seulement, ses objets sont en lecture seule (444) par conception.
+# « || true » : head ferme le tube au 20e résultat, ce qui ferait échouer find (pipefail).
+BAD_FILES="$( {
+    find . -path ./node_modules -prune -o ! -user "$OWNER" -printf '   propriétaire %u : %p\n'
+    find . \( -path ./node_modules -o -path ./.git \) -prune -o ! -writable -printf '   non modifiable : %p\n'
+} 2>&1 | head -n 20 || true )"
+if [[ -n "$BAD_FILES" ]]; then
+    printf '%s\n' "$BAD_FILES"
+    fail "fichiers hors de portée de $OWNER (20 premiers ci-dessus) : en root, chown -R $OWNER:$OWNER $PWD"
 fi
 command -v "$PHP" >/dev/null || fail "$PHP introuvable (PHP=php8.x ./deploy.sh pour en choisir un autre)"
 command -v "$COMPOSER" >/dev/null || fail "$COMPOSER introuvable"
@@ -77,10 +90,10 @@ git merge-base --is-ancestor HEAD "origin/$BRANCH" \
 
 # ── Maintenance ─────────────────────────────────────────────────────────────
 # En cas d'échec, le site reste en maintenance volontairement : corriger puis
-# relancer le script, ou « php8.4 artisan up » si l'on sait ce que l'on fait.
+# relancer avec --force, ou « php8.4 artisan up » si l'on sait ce que l'on fait.
 step "Mise en maintenance"
 "$PHP" artisan down --retry=60 || true
-trap 'printf "\n\033[1;31m✖ Échec : le site est resté en maintenance.\033[0m\n" >&2' ERR
+MAINTENANCE=1
 
 step "Mise à jour du code"
 git pull --ff-only origin "$BRANCH"
@@ -101,7 +114,7 @@ else
     echo "$PENDING"
     if [[ $ASSUME_YES -eq 0 ]]; then
         read -r -p "   Sauvegarde de la base faite ? Appliquer ces migrations [o/N] " answer
-        [[ "$answer" =~ ^[oOyY]$ ]] || fail "migrations non appliquées (site en maintenance)"
+        [[ "$answer" =~ ^[oOyY]$ ]] || fail "migrations non appliquées"
     fi
     "$PHP" artisan migrate --force
 fi
@@ -116,8 +129,8 @@ step "Redémarrage du worker de file"
 # queue:restart fait simplement terminer proprement celui qui tourne, avec l'ancien code.
 "$PHP" artisan queue:restart
 
-trap - ERR
 step "Remise en ligne"
 "$PHP" artisan up
+MAINTENANCE=0
 
 printf '\n\033[1;32m✔ Déploiement terminé.\033[0m Vérifier avec /jour sur Telegram.\n'
