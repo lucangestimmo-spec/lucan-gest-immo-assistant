@@ -5,6 +5,10 @@
 # À lancer en tant qu'utilisateur du site (lucan-gest-immo-assistant), depuis n'importe où :
 #   ~/htdocs/assistant.lucan-gest-immo.fr/deploy.sh          (demande confirmation si migrations)
 #   ~/htdocs/assistant.lucan-gest-immo.fr/deploy.sh --yes    (sans question)
+#   ~/htdocs/assistant.lucan-gest-immo.fr/deploy.sh --force  (rejoue tout même sans nouveau commit,
+#                                                             ex. après un échec en cours de route)
+# Jamais en root : les fichiers créés appartiendraient à root et PHP-FPM
+# (qui tourne sous l'utilisateur du site) ne pourrait plus les réécrire.
 #
 # Étapes : contrôles → aperçu → maintenance → git pull → composer --no-dev → migrate --force
 #          → optimize → queue:restart → remise en ligne.
@@ -18,16 +22,34 @@ set -euo pipefail
 PHP="${PHP:-php8.4}"
 COMPOSER="${COMPOSER:-composer}"
 BRANCH="${BRANCH:-main}"
-ASSUME_YES=0
-[[ "${1:-}" == "--yes" ]] && ASSUME_YES=1
-
-cd "$(dirname "$(readlink -f "$0")")"
 
 step() { printf '\n\033[1;34m▶ %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 
+ASSUME_YES=0
+FORCE=0
+for arg in "$@"; do
+    case "$arg" in
+        --yes)   ASSUME_YES=1 ;;
+        --force) FORCE=1 ;;
+        *)       fail "option inconnue : $arg (attendu : --yes, --force)" ;;
+    esac
+done
+
+cd "$(dirname "$(readlink -f "$0")")"
+
 # ── Contrôles préalables ────────────────────────────────────────────────────
 step "Contrôles"
+OWNER="$(stat -c %U .)"
+[[ $EUID -ne 0 ]] || fail "ne pas lancer en root : sudo -iu $OWNER, puis relancer"
+[[ "$(id -un)" == "$OWNER" ]] || fail "à lancer en tant que $OWNER (propriétaire du site), pas $(id -un)"
+# Tout ce que git, composer et artisan réécrivent doit appartenir à l'utilisateur
+# du site, sinon l'échec arrive en pleine maintenance (ex. tempnam() de filament:upgrade).
+NOT_WRITABLE="$(find . -path ./node_modules -prune -o ! -writable -print 2>/dev/null | head -n 20)"
+if [[ -n "$NOT_WRITABLE" ]]; then
+    printf '%s\n' "$NOT_WRITABLE" | sed 's/^/   /'
+    fail "fichiers non modifiables par $OWNER (20 premiers ci-dessus) : en root, chown -R $OWNER:$OWNER $PWD"
+fi
 command -v "$PHP" >/dev/null || fail "$PHP introuvable (PHP=php8.x ./deploy.sh pour en choisir un autre)"
 command -v "$COMPOSER" >/dev/null || fail "$COMPOSER introuvable"
 [[ -f .env ]] || fail ".env absent : le recréer à partir de .env.example et de la sauvegarde"
@@ -45,10 +67,11 @@ step "Récupération de origin/$BRANCH"
 git fetch --prune origin
 INCOMING="$(git log --oneline "HEAD..origin/$BRANCH")"
 if [[ -z "$INCOMING" ]]; then
-    echo "   Déjà à jour ($(git log -1 --format='%h %s')). Rien à déployer."
-    exit 0
+    echo "   Déjà à jour ($(git log -1 --format='%h %s'))."
+    [[ $FORCE -eq 1 ]] || { echo "   Rien à déployer (--force pour tout rejouer)."; exit 0; }
+else
+    echo "$INCOMING" | sed 's/^/   /'
 fi
-echo "$INCOMING" | sed 's/^/   /'
 git merge-base --is-ancestor HEAD "origin/$BRANCH" \
     || fail "le serveur a des commits absents de GitHub : pas d'avance rapide possible"
 
