@@ -38,4 +38,36 @@ return [
 
     // Nombre d'échanges récents donnés au Chef comme contexte de conversation.
     'chef_history' => 6,
+
+    // Brief du matin (docs/briefs/reponse.md) : Lucan Finance appelée en direct, un jeton
+    // reports:read par organisation (pro et Foyer).
+    'lucan_finance' => [
+        'url' => env('LUCAN_FINANCE_URL', 'https://finance.lucan-gest-immo.fr/api/v1'),
+        'tokens' => ['pro' => env('LUCAN_FINANCE_TOKEN_PRO'), 'foyer' => env('LUCAN_FINANCE_TOKEN_FOYER')],
+        'timeout' => 10,
+    ],
+
+    // Instantané poussé par le Mac (POST /api/mac/instantane). Seule l'empreinte SHA-256 du
+    // jeton est gardée ; vide = point d'entrée fermé (403).
+    'mac_snapshot' => [
+        'token_sha256' => env('MAC_SNAPSHOT_TOKEN_SHA256'),
+        'stale_after_minutes' => 90,
+        'keep_days' => 14,
+        // Applications (libellés Agent/Bugs/*) et commandes du Mac acceptées dans l'instantané.
+        'apps' => ['Lucan Booth', 'Lucan Finance', 'Lucan Gest Immo', 'Sourcing Immo', 'Tortue Mania', 'Autre'],
+        'commands' => [
+            'mails:trier', 'mails:resume', 'apayer:suivre', 'factures:detecter', 'factures:boutons', 'factures:lucan-finance-envoyer',
+            'papiers:bot', 'papiers:mails', 'papiers:index', 'papiers:garanties', 'papiers:lucan-finance', 'brief:pousser',
+        ],
+    ],
+
+    'brief' => [
+        // Sans brief précédent, « la nuit » commence la veille à cette heure.
+        'night_starts_at' => '19:00',
+        'payments_days' => 7,
+        'obligations_days' => 30,
+        'warranties_days' => 30,
+        // Tri des mails sans réussite depuis plus longtemps : signalé.
+        'sort_stale_minutes' => 60,
+    ],
 ];

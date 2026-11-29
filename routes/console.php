@@ -5,6 +5,8 @@ use App\Agents\StrategyAgent;
 use App\Mailbox\MailFetcher;
 use App\Mailbox\MimeParser;
 use App\Mailbox\ReaderMailbox;
+use App\Models\MacSnapshot;
+use App\Services\Brief\MorningBrief;
 use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
@@ -18,9 +20,12 @@ Artisan::command('assistant:relances', function (RelanceService $relances) {
     $this->info($relances->run().' relance(s) envoyée(s).');
 })->purpose('Envoie les rappels et relances de tâches dus');
 
-Artisan::command('assistant:point-du-jour', function (Reports $reports, Telegram $telegram) {
-    $telegram->send($reports->dailyBrief());
-})->purpose('Envoie le point du jour sur Telegram');
+Artisan::command('assistant:point-du-jour', function (MorningBrief $brief, Telegram $telegram) {
+    // « La nuit » du brief suivant ne commence qu'après un envoi réussi.
+    if ($telegram->send($brief->render()) !== null) {
+        $brief->markSent();
+    }
+})->purpose('Envoie le brief du matin sur Telegram');
 
 Artisan::command('assistant:revue-hebdo', function (Reports $reports, Telegram $telegram) {
     $telegram->send($reports->weeklyReview());
@@ -40,6 +45,15 @@ Artisan::command('assistant:webhook {--secret=}', function (Telegram $telegram) 
     $result = $telegram->setWebhook($url, $secret);
     $this->info($result ? "Webhook enregistré : {$url}" : 'Échec, vérifie TELEGRAM_BOT_TOKEN et l\'URL HTTPS.');
 })->purpose('Déclare l\'URL du webhook auprès de Telegram');
+
+Artisan::command('assistant:jeton-mac', function () {
+    $token = bin2hex(random_bytes(48));
+    $this->line('Jeton du Mac (à mettre dans ASSISTANT_SNAPSHOT_TOKEN, sur le Mac seulement) :');
+    $this->line($token);
+    $this->line('Empreinte, pour le .env de ce serveur :');
+    $this->line('MAC_SNAPSHOT_TOKEN_SHA256='.hash('sha256', $token));
+    $this->warn('Le jeton n\'est stocké nulle part ici : le copier maintenant.');
+})->purpose('Génère le jeton du point d\'entrée Mac (brief du matin) et son empreinte');
 
 Artisan::command('assistant:test', function (Telegram $telegram) {
     $telegram->send('Test : la liaison serveur → Telegram fonctionne.');
@@ -102,6 +116,7 @@ Schedule::command('assistant:relances')->everyFiveMinutes()->withoutOverlapping(
 Schedule::command('assistant:mails')->everyFiveMinutes()->withoutOverlapping(20);
 Schedule::command('assistant:point-du-jour')->dailyAt('07:30')->timezone($tz);
 Schedule::command('assistant:revue-hebdo')->weeklyOn(5, '17:00')->timezone($tz);
+Schedule::command('model:prune', ['--model' => [MacSnapshot::class]])->dailyAt('04:00')->timezone($tz);
 Schedule::command('assistant:synthese-mensuelle')->monthlyOn(1, '08:00')->timezone($tz);
 
 // Traite la file d'attente sans superviseur (adapté à CloudPanel).

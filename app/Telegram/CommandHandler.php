@@ -53,7 +53,7 @@ class CommandHandler
             '<b>Assistant Guillaume Lucan</b>',
             "Écris ou dicte librement : idées, choses à faire, points d'avancement. J'enregistre tout et je te relance.",
             '',
-            '/jour — point du jour',
+            '/jour — brief du matin',
             '/taches — tâches ouvertes',
             '/idees — dernières idées',
             '/strategie — stratégie en cours',
