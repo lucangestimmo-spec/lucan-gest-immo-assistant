@@ -7,7 +7,7 @@ use App\Services\Brief\BriefPart;
 use App\Services\Telegram;
 use Illuminate\Support\Carbon;
 
-/** Section 1 : tâches du jour, en retard (« J+3 ») et bloquées, comme le point du jour. */
+/** Section 1 : tâches du jour, en retard (« J+3 ») et bloquées (les 3 plus anciennes, puis le nombre restant). */
 class TasksSource
 {
     public function collect(Carbon $now): BriefPart
@@ -17,7 +17,8 @@ class TasksSource
 
         $dueToday = Task::open()->whereBetween('due_at', [$today, $today->copy()->endOfDay()])->orderBy('due_at')->get();
         $overdue = Task::where('status', 'ouverte')->whereNotNull('due_at')->where('due_at', '<', $today)->orderBy('due_at')->get();
-        $blocked = Task::where('status', 'bloquee')->orderBy('id')->get();
+        $blocked = Task::where('status', 'bloquee')->orderBy('created_at')->orderBy('id')->get();
+        $shown = (int) config('assistant.brief.blocked_tasks_shown', 3);
 
         if ($dueToday->isNotEmpty()) {
             $part->add(1, "Aujourd'hui")->addMany(1, $dueToday->map(fn (Task $t) => '• '.Telegram::e($t->label()))->all());
@@ -30,7 +31,11 @@ class TasksSource
             })->all());
         }
         if ($blocked->isNotEmpty()) {
-            $part->add(1, 'Bloquées')->addMany(1, $blocked->map(fn (Task $t) => '• '.Telegram::e($t->label()))->all());
+            $part->add(1, 'Bloquées')->addMany(1, $blocked->take($shown)->map(fn (Task $t) => '• '.Telegram::e($t->label()))->all());
+            $others = $blocked->count() - $shown;
+            if ($others > 0) {
+                $part->add(1, "… et {$others} autre".($others > 1 ? 's' : '').', /taches');
+            }
         }
 
         return $part;

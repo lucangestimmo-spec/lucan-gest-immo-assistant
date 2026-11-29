@@ -69,5 +69,11 @@ return [
         'warranties_days' => 30,
         // Tri des mails sans réussite depuis plus longtemps : signalé.
         'sort_stale_minutes' => 60,
+        // Trésorerie : relevé plus vieux que ça signalé par ⚠️.
+        'statement_stale_days' => 30,
+        // Trésorerie : sociétés à ne pas afficher, séparées par des virgules (vide = toutes affichées).
+        'hidden_companies' => array_values(array_filter(array_map('trim', explode(',', (string) env('BRIEF_SOCIETES_MASQUEES', 'GJ du chateau,SAS Fontblanque'))))),
+        // Tâches bloquées : seules les plus anciennes sont listées.
+        'blocked_tasks_shown' => 3,
     ],
 ];

@@ -7,10 +7,12 @@ use App\Services\Brief\Format;
 use App\Services\LucanFinance;
 use App\Services\Telegram;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * Lucan Finance, un appel par organisation. Section 2 : échéances de prêt ; 3 : obligations
+ * Lucan Finance, un appel par organisation. Les sociétés masquées (BRIEF_SOCIETES_MASQUEES)
+ * n'apparaissent pas en trésorerie, ni dans son total. Section 2 : échéances de prêt ; 3 : obligations
  * bancaires ; 4 : compteurs « à traiter » ; 5 : sauvegarde (jeton pro) ; 6 : trésorerie.
  * Une organisation injoignable donne un avertissement, jamais « rien à signaler ».
  */
@@ -51,8 +53,9 @@ class FinanceSource
             if ($org === 'pro') {
                 $part->add(5, $this->backup($data['sauvegarde'] ?? null, $now));
             }
-            if ($data['tresorerie'] !== []) {
-                [$lines, $totals[$org]] = $this->treasury($data['tresorerie'], $org);
+            $companies = array_values(array_filter($data['tresorerie'], fn ($c) => ! $this->isHidden((string) $c['societe'])));
+            if ($companies !== []) {
+                [$lines, $totals[$org]] = $this->treasury($companies, $org, $now);
                 $part->addMany(6, $lines);
             }
         }
@@ -137,7 +140,7 @@ class FinanceSource
      *
      * @return array{0: list<string>, 1: float}
      */
-    private function treasury(array $companies, string $org): array
+    private function treasury(array $companies, string $org, Carbon $now): array
     {
         $lines = [];
         $total = 0.0;
@@ -145,14 +148,14 @@ class FinanceSource
             $total += (float) $c['disponible'];
             if ($org === 'foyer') {
                 foreach ($c['comptes'] ?? [] as $a) {
-                    $lines[] = '• Foyer — '.Telegram::e($a['libelle']).' : '.Format::roundEuros($a['solde']).$this->statement($a['dernier_releve'] ?? null);
+                    $lines[] = '• Foyer — '.Telegram::e($a['libelle']).' : '.Format::roundEuros($a['solde']).' ('.$this->statement($a['dernier_releve'] ?? null, $now).')';
                 }
 
                 continue;
             }
             $details = array_filter([
                 (float) $c['place'] != 0.0 ? 'placé '.Format::roundEuros($c['place']) : null,
-                $c['dernier_releve'] ? 'relevé du '.Format::day($c['dernier_releve']) : 'aucun relevé',
+                $this->statement($c['dernier_releve'] ?? null, $now),
             ]);
             $lines[] = '• '.Telegram::e($c['societe']).' : '.Format::roundEuros($c['disponible']).' ('.implode(', ', $details).')'
                 .(! empty($c['sous_seuil']) ? ' ⚠️ sous le seuil de '.Format::roundEuros($c['seuil']) : '');
@@ -161,8 +164,22 @@ class FinanceSource
         return [$lines, $total];
     }
 
-    private function statement(?string $date): string
+    /** « relevé du 26/11 » ; ⚠️ s'il date de plus de statement_stale_days jours, ou s'il n'y en a aucun. */
+    private function statement(?string $date, Carbon $now): string
     {
-        return $date ? ' (relevé du '.Format::day($date).')' : ' (aucun relevé)';
+        if (! $date) {
+            return '⚠️ aucun relevé';
+        }
+        $stale = Carbon::parse($date)->lt($now->copy()->startOfDay()->subDays((int) config('assistant.brief.statement_stale_days', 30)));
+
+        return ($stale ? '⚠️ ' : '').'relevé du '.Format::day($date);
+    }
+
+    /** Sociétés masquées de la trésorerie (BRIEF_SOCIETES_MASQUEES), sans tenir compte de la casse ni des accents. */
+    private function isHidden(string $company): bool
+    {
+        $key = fn (string $name) => Str::of($name)->ascii()->lower()->squish()->value();
+
+        return in_array($key($company), array_map($key, (array) config('assistant.brief.hidden_companies')), true);
     }
 }

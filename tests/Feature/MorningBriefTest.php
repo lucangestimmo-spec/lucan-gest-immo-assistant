@@ -191,6 +191,63 @@ class MorningBriefTest extends TestCase
         $this->assertNull(Setting::get('brief.last_sent_at'));
     }
 
+    public function test_hidden_companies_are_left_out_of_treasury_and_total(): void
+    {
+        $this->fakeFinance(['tresorerie' => [
+            $this->company(),
+            $this->company(['societe' => 'GJ du Château', 'disponible' => 1000]),
+            $this->company(['societe' => 'SAS FONTBLANQUE', 'disponible' => 2000]),
+        ]]);
+        $this->snapshot(now()->subMinutes(10));
+
+        $brief = app(Reports::class)->dailyBrief();
+
+        $this->assertStringNotContainsString('Château', $brief);
+        $this->assertStringNotContainsString('FONTBLANQUE', $brief);
+        $this->assertStringContainsString('Total pro : 18 420 € · Foyer : 7 900 €', $brief);
+
+        config(['assistant.brief.hidden_companies' => []]);
+        $this->assertStringContainsString('• GJ du Château : 1 000 €', app(Reports::class)->dailyBrief());
+    }
+
+    public function test_a_statement_older_than_thirty_days_is_flagged(): void
+    {
+        $this->fakeFinance(['tresorerie' => [
+            $this->company(['societe' => 'Ancienne', 'place' => 0, 'sous_seuil' => false, 'dernier_releve' => '2026-10-29']),
+            $this->company(['societe' => 'Limite', 'place' => 0, 'sous_seuil' => false, 'dernier_releve' => '2026-10-31']),
+            $this->company(['societe' => 'Jamais', 'place' => 0, 'sous_seuil' => false, 'dernier_releve' => null]),
+        ]]);
+        $this->snapshot(now()->subMinutes(10));
+
+        $brief = app(Reports::class)->dailyBrief();
+
+        $this->assertStringContainsString('• Ancienne : 18 420 € (⚠️ relevé du 29/10)', $brief);
+        $this->assertStringContainsString('• Limite : 18 420 € (relevé du 31/10)', $brief);
+        $this->assertStringContainsString('• Jamais : 18 420 € (⚠️ aucun relevé)', $brief);
+        $this->assertStringContainsString('• Foyer — Compte joint : 5 200 € (relevé du 25/11)', $brief);
+    }
+
+    public function test_only_the_three_oldest_blocked_tasks_are_listed(): void
+    {
+        $this->fakeFinance();
+        $this->snapshot(now()->subMinutes(10));
+        foreach (range(1, 9) as $i) {
+            Task::create(['title' => "Bloquée {$i}", 'status' => 'bloquee'])->forceFill(['created_at' => now()->subDays(20 - $i)])->save();
+        }
+        Task::whereKey(9)->first()->forceFill(['created_at' => now()->subDays(30)])->save();
+
+        $brief = app(Reports::class)->dailyBrief();
+
+        $this->assertStringContainsString("Bloquées\n• #9 Bloquée 9\n• #1 Bloquée 1\n• #2 Bloquée 2\n… et 6 autres, /taches", $brief);
+        $this->assertStringNotContainsString('Bloquée 3', $brief);
+
+        Task::whereKey([4, 5, 6, 7, 8])->delete();
+        $this->assertStringContainsString("• #2 Bloquée 2\n… et 1 autre, /taches", app(Reports::class)->dailyBrief());
+
+        Task::whereKey(3)->delete();
+        $this->assertStringNotContainsString('autre', app(Reports::class)->dailyBrief());
+    }
+
     // ── Outils ──────────────────────────────────────────────────────────────
 
     private function fakeFinance(array $pro = []): void
