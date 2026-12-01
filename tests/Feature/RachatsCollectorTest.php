@@ -9,6 +9,7 @@ use App\Services\Rachats\Collector;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Tests\TestCase;
 
@@ -73,6 +74,37 @@ class RachatsCollectorTest extends TestCase
         $this->assertSame([], $again['bodacc']['retenues']);
         $this->assertSame(2, AcquisitionTarget::count());
         $this->assertSame(2, AcquisitionSignal::count());
+    }
+
+    public function test_conciliation_homologation_is_collected_with_the_same_filters(): void
+    {
+        Sleep::fake();
+        $this->fakeSources(collective: [
+            $this->notice('C1', '111111111', "Jugement d'homologation de l'accord", 'pm', 'conciliation', 'Procédures de conciliation'),
+            $this->notice('C2', '222222222', "Jugement d'homologation de l'accord", 'pm', 'conciliation', 'Procédures de conciliation'),
+            $this->notice('C3', '444444444', 'Jugement constatant la caducité de l\'accord', 'pm', 'conciliation', 'Procédures de conciliation'),
+        ]);
+
+        $report = app(Collector::class)->run(['bodacc']);
+
+        $this->assertSame(['111111111'], AcquisitionTarget::pluck('siren')->all());
+        $this->assertSame(['secteur exclu' => 1], $report['bodacc']['ecartees'], 'Restauration écartée ; autre jugement de conciliation ignoré');
+        $this->assertSame(['difficulte', 'conciliation'], [AcquisitionTarget::value('type'), AcquisitionSignal::value('kind')]);
+    }
+
+    public function test_conciliation_homologation_on_a_watched_company_raises_an_immediate_alert(): void
+    {
+        Sleep::fake();
+        Log::spy();
+        $this->fakeSources(watched: [
+            $this->notice('W3', '842463663', "Jugement d'homologation de l'accord", 'pm', 'conciliation', 'Procédures de conciliation'),
+            $this->notice('W4', '842463663', null, 'pm', 'modification', 'Modifications diverses'),
+        ]);
+
+        app(Collector::class)->run(['surveillance']);
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message) => $message === 'Veille Rachat : homologation de conciliation sur Apéro Team (842463663), société surveillée');
+        $this->assertSame(['conciliation', 'modification'], AcquisitionSignal::where('watched', true)->orderBy('id')->pluck('kind')->all());
     }
 
     public function test_unknown_size_is_kept_in_agrifood_and_leisure_only(): void

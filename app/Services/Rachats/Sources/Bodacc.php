@@ -12,23 +12,35 @@ use Illuminate\Support\Facades\Http;
 class Bodacc
 {
     /**
-     * Procédures collectives de personnes morales publiées depuis cette date, jugements retenus seulement.
+     * Procédures collectives et homologations de conciliation de personnes morales publiées depuis cette
+     * date, jugements retenus seulement (isRetained).
      *
      * @param  list<string>  $departments  vide : toute la France
      * @return list<array<string, mixed>>
      */
     public function collectiveProceedings(Carbon $since, array $departments = []): array
     {
-        $natures = (string) config('veille_entreprises.sources.bodacc.natures');
-        $where = "familleavis=\"collective\" AND dateparution>=date'{$since->toDateString()}'";
+        $where = "(familleavis=\"collective\" OR familleavis=\"conciliation\") AND dateparution>=date'{$since->toDateString()}'";
         if ($departments !== []) {
             $where .= ' AND ('.implode(' OR ', array_map(fn ($d) => "numerodepartement=\"{$d}\"", $departments)).')';
         }
 
         return array_values(array_filter(
             array_map(self::normalize(...), $this->export($where)),
-            fn ($a) => $a['siren'] !== null && $a['person_type'] === 'pm' && preg_match($natures, (string) $a['judgment']) === 1,
+            fn ($a) => $a['siren'] !== null && $a['person_type'] === 'pm' && self::isRetained($a),
         ));
+    }
+
+    /** Jugement utile : ouverture, conversion, résolution, plan de cession ; ou homologation d'une conciliation. */
+    public static function isRetained(array $notice): bool
+    {
+        $natures = match ($notice['family']) {
+            'collective' => config('veille_entreprises.sources.bodacc.natures'),
+            'conciliation' => config('veille_entreprises.sources.bodacc.natures_conciliation'),
+            default => null,
+        };
+
+        return $natures !== null && preg_match((string) $natures, (string) $notice['judgment']) === 1;
     }
 
     /**

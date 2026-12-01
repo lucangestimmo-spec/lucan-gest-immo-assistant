@@ -10,6 +10,7 @@ use App\Services\Rachats\Sources\AspajFeed;
 use App\Services\Rachats\Sources\Bodacc;
 use App\Services\Rachats\Sources\RechercheEntreprises;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -121,13 +122,16 @@ class Collector
             }
             $target = AcquisitionTarget::where('siren', $notice['siren'])->first();
             // Procédure collective qui répond aussi aux critères : la société devient une cible.
-            if (! $target && $notice['family'] === 'collective'
-                && preg_match((string) config('veille_entreprises.sources.bodacc.natures'), (string) $notice['judgment']) === 1
+            if (! $target && Bodacc::isRetained($notice)
                 && ($company = $this->companies->company($notice['siren'])) && $this->rejection($company) === null) {
                 $target = $this->targetForCompany($company, 'difficulte', 'bodacc', $notice['url']);
             }
             $this->recordBodaccSignal($notice, $target, true);
             $name = config("veille_entreprises.surveillance.{$notice['siren']}") ?? $notice['name'];
+            // Alerte immédiate (journal maintenant, Telegram à l'étape 6) : homologation d'une conciliation.
+            if ($notice['family'] === 'conciliation' && Bodacc::isRetained($notice)) {
+                Log::warning("Veille Rachat : homologation de conciliation sur {$name} ({$notice['siren']}), société surveillée", ['url' => $notice['url']]);
+            }
             $report['publications'][] = "{$name} ({$notice['siren']}) : {$notice['family_label']}".($notice['judgment'] ? ", {$notice['judgment']}" : '');
         }
 
@@ -322,6 +326,7 @@ class Collector
             'siren' => $notice['siren'],
             'kind' => match ($notice['family']) {
                 'collective' => 'procedure',
+                'conciliation' => 'conciliation',
                 'vente' => 'vente',
                 'dpc' => 'depot_comptes',
                 default => 'modification',
