@@ -12,6 +12,7 @@ use App\Services\Rachats\Budget;
 use App\Services\Rachats\Collector;
 use App\Services\Rachats\Digger;
 use App\Services\Rachats\Enricher;
+use App\Services\Rachats\Scorer;
 use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
@@ -206,6 +207,45 @@ Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes 
         }
     }
 })->purpose('Veille Rachat : fouille les cibles à gros CA dont l\'EBE est inconnu (fourchette d\'EBE)');
+
+Artisan::command('rachats:noter {cible?* : numéros de cibles à (re)noter (celles qui attendent par défaut)} {--simulation : rapport seul, rien n\'est enregistré}', function (Scorer $scorer) {
+    $simulation = (bool) $this->option('simulation');
+    if ($simulation) {
+        DB::beginTransaction();
+    }
+    try {
+        $report = $scorer->run(array_map('intval', $this->argument('cible')));
+    } finally {
+        if ($simulation) {
+            DB::rollBack();
+        }
+    }
+
+    $this->info('NOTATION'.($simulation ? ' (simulation)' : ''));
+    foreach ($report as $key => $lines) {
+        $this->line("  {$key} : ".count($lines));
+        foreach ($lines as $line) {
+            $this->line("    - {$line}");
+        }
+    }
+})->purpose('Veille Rachat : filtre, tri (Haiku), fiche (Sonnet) et note sur 100 des nouvelles cibles');
+
+Artisan::command('rachats:veille {--simulation : rapport seul, rien n\'est enregistré}', function () {
+    // Chaîne quotidienne : collecte, enrichissement, fouilles (30 par mois au plus), notation.
+    $simulation = $this->option('simulation') ? ['--simulation' => true] : [];
+    if ($simulation) {
+        DB::beginTransaction();
+    }
+    try {
+        foreach (['rachats:collecter', 'rachats:enrichir', 'rachats:fouiller', 'rachats:noter'] as $command) {
+            $this->call($command);
+        }
+    } finally {
+        if ($simulation) {
+            DB::rollBack();
+        }
+    }
+})->purpose('Veille Rachat : collecte, enrichissement, fouille et notation en une passe');
 
 /* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */
 

@@ -160,6 +160,24 @@ return [
         'murs_synergies' => 5,
     ],
 
+    // Rentabilité et finançabilité : moyenne des deux parts.
+    'notation' => [
+        // EBE (ou fourchette basse d'une fouille) qui donne toute la part de rentabilité, avant coefficient de source.
+        'ebe_plein' => 500_000,
+        // Part de rentabilité, et de finançabilité, quand l'EBE reste inconnu.
+        'ebe_inconnu' => 0.3,
+        // Sans prix demandé : prix estimé = EBE × ce multiple, la finançabilité est calculée sur cette estimation.
+        'multiple_ebe_defaut' => 5,
+        // « prix_inconnu » : seulement quand le prix ET l'EBE sont inconnus.
+        'part_financement' => ['oui' => 1.0, 'limite' => 0.5, 'non' => 0.0, 'prix_inconnu' => 0.75],
+        // Zone inconnue (annonce sans département).
+        'zone_inconnue' => 0.5,
+        // Mes décisions récentes (« Étudier », « Pas intéressé ») données en exemples à la fiche.
+        'exemples_max' => 10,
+        'cout_estime_tri_usd' => 0.005,
+        'cout_estime_fiche_usd' => 0.05,
+    ],
+
     // Part des points de chaque critère selon la valeur (1 = tous les points).
     'coef_secteur' => ['agroalimentaire' => 1.0, 'loisirs' => 0.6, 'autre' => 0.4],
     'coef_zone' => ['prioritaire' => 1.0, 'secondaire' => 0.6, 'hors_zone' => 0.3],

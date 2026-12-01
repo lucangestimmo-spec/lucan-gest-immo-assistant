@@ -1,0 +1,71 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Services\Rachats\Financing;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Capacité de financement (brief, étape 4 bis). Repères du brief à 4,5 % sur 7 ans, apport max 1,1 M€ :
+ * EBE 200 k€ → prix max ≈ 1,6 M€ ; 420 k€ → ≈ 2,2 M€ ; 600 k€ → ≈ 2,7 M€.
+ */
+class FinancingTest extends TestCase
+{
+    private function financing(): Financing
+    {
+        return new Financing([
+            'duree_annees' => 7, 'taux' => 4.5, 'taux_is' => 25, 'part_annuite' => 60,
+            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
+        ]);
+    }
+
+    public function test_brief_reference_points_for_the_maximum_price(): void
+    {
+        $this->assertEqualsWithDelta(1_600_000, $this->financing()->compute(200_000)['prix_max_estime'], 50_000);
+        $this->assertEqualsWithDelta(2_200_000, $this->financing()->compute(420_000)['prix_max_estime'], 50_000);
+        $this->assertEqualsWithDelta(2_700_000, $this->financing()->compute(600_000)['prix_max_estime'], 50_000);
+    }
+
+    public function test_annuity_and_debt_for_an_ebe_of_420_k(): void
+    {
+        $result = $this->financing()->compute(420_000, 2_100_000);
+
+        // 420 000 × 0,75 × 0,60 = 189 000 ; capital remboursable en 7 ans à 4,5 % = 189 000 × 5,8927 ≈ 1 113 720 (< 3,5 × EBE).
+        $this->assertSame(189_000, $result['annuite_max']);
+        $this->assertEqualsWithDelta(1_113_720, $result['dette_possible'], 50);
+        $this->assertEqualsWithDelta(986_280, $result['apport_necessaire'], 50);
+        $this->assertSame('oui', $result['finançable']);
+    }
+
+    public function test_debt_is_capped_at_three_and_a_half_times_ebe_when_the_annuity_would_allow_more(): void
+    {
+        $longLoan = new Financing([
+            'duree_annees' => 10, 'taux' => 0, 'taux_is' => 25, 'part_annuite' => 60,
+            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
+        ]);
+
+        // 10 ans sans intérêts : 10 × 90 000 = 900 000 remboursables, plafonné à 3,5 × 200 000 = 700 000.
+        $this->assertSame(700_000, $longLoan->compute(200_000)['dette_possible']);
+    }
+
+    public function test_financeable_thresholds_and_vendor_credit(): void
+    {
+        $debt = $this->financing()->compute(420_000)['dette_possible'];
+
+        $this->assertSame('oui', $this->financing()->compute(420_000, $debt + 1_100_000)['finançable']);
+        $this->assertSame('limite', $this->financing()->compute(420_000, $debt + 1_265_000)['finançable'], 'Jusqu\'à + 15 %');
+        $this->assertSame('non', $this->financing()->compute(420_000, $debt + 1_266_000)['finançable']);
+        $this->assertSame('oui', $this->financing()->compute(420_000, $debt + 1_266_000, 200_000)['finançable'], 'Le crédit vendeur réduit l\'apport');
+        $this->assertSame(1_100_000 + $debt + 200_000, $this->financing()->compute(420_000, null, 200_000)['prix_max_estime']);
+    }
+
+    public function test_unknown_price_gives_only_the_maximum_price_and_negative_ebe_gives_no_debt(): void
+    {
+        $unknown = $this->financing()->compute(420_000);
+        $negative = $this->financing()->compute(-50_000, 500_000);
+
+        $this->assertSame([null, null], [$unknown['apport_necessaire'], $unknown['finançable']]);
+        $this->assertSame([0, 1_100_000, 500_000, 'oui'], [$negative['dette_possible'], $negative['prix_max_estime'], $negative['apport_necessaire'], $negative['finançable']]);
+        $this->assertSame(Financing::MENTION, $unknown['mention']);
+    }
+}

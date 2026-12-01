@@ -14,6 +14,7 @@ class AcquisitionTarget extends Model
         'details' => 'array',
         'enriched_at' => 'datetime',
         'dug_at' => 'datetime',
+        'scored_at' => 'datetime',
     ];
 
     public function signals(): HasMany
