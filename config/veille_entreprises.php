@@ -66,6 +66,43 @@ return [
     // Jamais retenus (écartés sans IA, gardés en base) : restauration.
     'naf_exclus' => ['56.10A', '56.10B', '56.10C', '56.21Z', '56.29A', '56.29B', '56.30Z'],
 
+    /* ---------- Sources (étape 2) ---------- */
+
+    'sources' => [
+        'bodacc' => [
+            'url' => 'https://bodacc-datadila.opendatasoft.com/api/explore/v2.1/catalog/datasets/annonces-commerciales',
+            // Jugements retenus parmi les procédures collectives : ouverture, conversion, résolution du plan,
+            // plan de cession. Les clôtures, dépôts de créances, interdictions de gérer… sont ignorés.
+            'natures' => '/ouverture|conversion|r[ée]solution du plan|plan de cession/iu',
+            // Premier passage : nombre de jours relus.
+            'premier_passage_jours' => 1,
+        ],
+        'recherche_entreprises' => [
+            'url' => 'https://recherche-entreprises.api.gouv.fr',
+            // 7 requêtes par seconde au plus : pause entre deux appels (millisecondes).
+            'pause_ms' => 160,
+            'cache_jours' => 7,
+        ],
+        'aspaj' => [
+            'flux' => 'https://www.aspaj.fr/annonce/feed/',
+        ],
+        // Alertes des sites de cession, classées par l'agent mails du Mac (lucan-agent-mails).
+        'mails' => [
+            'libelle' => 'Agent/Veille cessions',
+            'premier_passage_jours' => 30,
+            'max_caracteres' => 15000,
+        ],
+    ],
+
+    // Procédure collective sans annonce : écartée si l'entreprise est trop petite pour un EBE de 200 k€.
+    // Gardée si l'effectif atteint la tranche (03 = 6 à 9 salariés) ou si le dernier CA publié atteint le seuil.
+    // Effectif et CA tous deux inconnus : gardée dans ces secteurs (on n'écarte que si on sait qu'elle est trop petite).
+    'taille_min' => [
+        'tranche_effectif' => '03',
+        'ca' => 1_000_000,
+        'inconnue_gardee' => ['agroalimentaire', 'loisirs'],
+    ],
+
     /* ---------- Murs ---------- */
 
     // Non requis : seulement un bonus si la société possède ou peut vendre ses murs.
@@ -171,7 +208,9 @@ return [
         '531736627' => 'SN Conserveries Provençales',
         '442762647' => 'Quai Sud',
         '834688095' => 'Foricher – Pays de Provence',
-        // Les Délices du Luberon : société exploitant la marque à retrouver (étape 2).
+        // Les Délices du Luberon : boutique exploitée par Ets Msica, holding Msica Holding (qui préside aussi Meditea).
+        '414687210' => 'Ets Msica (boutique Les Délices du Luberon)',
+        '822234787' => 'Msica Holding (Les Délices du Luberon, Meditea)',
     ],
 
     // Surveillées et aussi traitées comme cibles (fiche, note, ligne dans le Sheet).

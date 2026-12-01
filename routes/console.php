@@ -7,10 +7,12 @@ use App\Mailbox\MimeParser;
 use App\Mailbox\ReaderMailbox;
 use App\Models\MacSnapshot;
 use App\Services\Brief\MorningBrief;
+use App\Services\Rachats\Collector;
 use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Str;
 
@@ -107,6 +109,38 @@ Artisan::command('assistant:mails-apprendre {box? : clé de la boîte (toutes pa
         $telegram->send('<b>Boîte '.Telegram::e((string) config("mailboxes.boxes.{$key}.address"))."</b>\nSignature apprise :\n".Telegram::e($result['signature'] ?? '(aucune)')."\n\nStyle :\n- ".Telegram::e(implode("\n- ", $result['style'])));
     }
 })->purpose('Apprend la signature et le style de chaque boîte à partir des mails envoyés');
+
+Artisan::command('rachats:collecter {--source=* : surveillance, bodacc, aspaj, mails (toutes par défaut)} {--jours= : relire les N derniers jours} {--departement=* : BODACC limité à ces départements} {--simulation : rapport seul, rien n\'est enregistré}', function (Collector $collector) {
+    $sources = $this->option('source') ?: Collector::SOURCES;
+    $days = $this->option('jours') !== null ? (int) $this->option('jours') : null;
+
+    // Simulation : tout est fait (y compris l'extraction des annonces par l'IA), puis annulé.
+    $simulation = (bool) $this->option('simulation');
+    if ($simulation) {
+        DB::beginTransaction();
+    }
+    try {
+        $report = $collector->run($sources, $days, $this->option('departement'));
+    } finally {
+        if ($simulation) {
+            DB::rollBack();
+        }
+    }
+
+    foreach ($report as $source => $result) {
+        $this->info(strtoupper($source).($simulation ? ' (simulation)' : ''));
+        foreach ($result as $key => $value) {
+            if (is_array($value)) {
+                $this->line("  {$key} : ".count($value));
+                foreach ($value as $label => $item) {
+                    $this->line('    - '.(is_string($label) ? "{$label} : " : '').$item);
+                }
+            } else {
+                $this->line("  {$key} : {$value}");
+            }
+        }
+    }
+})->purpose('Veille Rachat : lit le BODACC, la liste de surveillance, les offres ASPAJ et les alertes mail');
 
 /* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */
 

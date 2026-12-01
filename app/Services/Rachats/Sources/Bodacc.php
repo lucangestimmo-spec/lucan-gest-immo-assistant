@@ -1,0 +1,91 @@
+<?php
+
+namespace App\Services\Rachats\Sources;
+
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
+
+/**
+ * BODACC en open data (OpenDataSoft, Licence Ouverte), sans clé. Export JSON : pas de limite
+ * de 100 lignes. Les champs listepersonnes, jugement, acte… sont du JSON stocké en texte.
+ */
+class Bodacc
+{
+    /**
+     * Procédures collectives de personnes morales publiées depuis cette date, jugements retenus seulement.
+     *
+     * @param  list<string>  $departments  vide : toute la France
+     * @return list<array<string, mixed>>
+     */
+    public function collectiveProceedings(Carbon $since, array $departments = []): array
+    {
+        $natures = (string) config('veille_entreprises.sources.bodacc.natures');
+        $where = "familleavis=\"collective\" AND dateparution>=date'{$since->toDateString()}'";
+        if ($departments !== []) {
+            $where .= ' AND ('.implode(' OR ', array_map(fn ($d) => "numerodepartement=\"{$d}\"", $departments)).')';
+        }
+
+        return array_values(array_filter(
+            array_map(self::normalize(...), $this->export($where)),
+            fn ($a) => $a['siren'] !== null && $a['person_type'] === 'pm' && preg_match($natures, (string) $a['judgment']) === 1,
+        ));
+    }
+
+    /**
+     * Toute publication (procédure, vente, dépôt des comptes, modification…) sur ces SIREN depuis cette date.
+     *
+     * @param  list<string>  $sirens
+     * @return list<array<string, mixed>>
+     */
+    public function publicationsFor(array $sirens, Carbon $since): array
+    {
+        if ($sirens === []) {
+            return [];
+        }
+        $registers = implode(' OR ', array_map(fn ($s) => "registre=\"{$s}\"", $sirens));
+
+        return array_map(self::normalize(...), $this->export("({$registers}) AND dateparution>=date'{$since->toDateString()}'"));
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function export(string $where): array
+    {
+        $response = Http::timeout(60)->retry(2, 3000, throw: false)
+            ->get(config('veille_entreprises.sources.bodacc.url').'/exports/json', [
+                'where' => $where,
+                'order_by' => 'dateparution',
+            ]);
+        $response->throw();
+
+        return (array) $response->json();
+    }
+
+    /** @return array<string, mixed> */
+    public static function normalize(array $r): array
+    {
+        $person = (array) (json_decode((string) ($r['listepersonnes'] ?? ''), true)['personne'] ?? []);
+        if (array_is_list($person)) {
+            $person = (array) ($person[0] ?? []);
+        }
+        $judgment = (array) json_decode((string) ($r['jugement'] ?? ''), true);
+        $registers = (array) ($r['registre'] ?? []);
+        $siren = collect($registers)->map(fn ($v) => str_replace(' ', '', (string) $v))->first(fn ($v) => preg_match('/^\d{9}$/', $v) === 1);
+
+        return [
+            'id' => (string) $r['id'],
+            'siren' => $siren,
+            'family' => (string) ($r['familleavis'] ?? ''),
+            'family_label' => (string) ($r['familleavis_lib'] ?? ''),
+            'published_at' => (string) ($r['dateparution'] ?? ''),
+            'department' => $r['numerodepartement'] ?? null,
+            'court' => $r['tribunal'] ?? null,
+            'name' => (string) ($r['commercant'] ?? $person['denomination'] ?? ''),
+            'person_type' => $person['typePersonne'] ?? null,
+            'activity' => $person['activite'] ?? null,
+            'judgment' => $judgment['nature'] ?? null,
+            'judgment_date' => $judgment['date'] ?? null,
+            'judgment_text' => $judgment['complementJugement'] ?? null,
+            'url' => $r['url_complete'] ?? null,
+        ];
+    }
+}
