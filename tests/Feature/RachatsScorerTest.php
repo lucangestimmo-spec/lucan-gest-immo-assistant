@@ -122,7 +122,9 @@ class RachatsScorerTest extends TestCase
         Http::assertSent(fn (Request $request) => $request['model'] === 'claude-sonnet-5-5'
             && str_contains($request['messages'][0]['content'], 'Priorité : reprendre une PME agroalimentaire en Provence.')
             && str_contains($request['messages'][0]['content'], 'Biscuiterie écartée (agroalimentaire, 55/100) : Pas intéressé — trop loin de mes marques')
-            && str_contains($request['messages'][0]['content'], '"annuite_max":189000'));
+            && str_contains($request['messages'][0]['content'], '"annuite_max":189000')
+            && str_contains($request['system'], 'Apport disponible pour un rachat : 800 k€ à 1 100 k€.'));
+        Http::assertSent(fn (Request $request) => $request['model'] === 'claude-haiku-5-5' && $request['max_tokens'] === 2000);
     }
 
     public function test_dug_range_uses_its_low_bound_and_the_dig_coefficient(): void

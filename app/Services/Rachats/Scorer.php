@@ -147,7 +147,8 @@ class Scorer
             config('assistant.anthropic.model_fast'),
             "Tu fais le premier tri de la veille Rachat de Guillaume Bretillard, qui cherche des entreprises rentables à racheter, améliorables par l'IA, finançables avec un apport de 0,8 à 1,1 M€.\nSecteurs recherchés :\n{$sectors}\nExclus : restauration (restaurants, restauration rapide, franchises de restauration), et toute activité sans valeur reprenable (holding vide, SCI, activité purement personnelle).\nUne entreprise en difficulté n'est pas écartée pour cette seule raison.\nFormat : {\"pertinent\": true ou false, \"secteur\": \"agroalimentaire\" | \"loisirs\" | \"autre\" | \"exclu\", \"departement\": \"numéro si on peut le déduire, sinon null\", \"raison\": \"une phrase\"}",
             $this->summary($target),
-            500,
+            // Le petit modèle réfléchit avant de répondre : la réflexion compte dans cette limite.
+            2000,
         );
         $sector = in_array($result['secteur'] ?? null, ['agroalimentaire', 'loisirs', 'autre', 'exclu'], true) ? $result['secteur'] : ($target->sector ?? 'autre');
 
@@ -160,6 +161,8 @@ class Scorer
         $strategy = StrategyVersion::active();
         $indices = implode("\n- ", (array) config('veille_entreprises.potentiel_ia.indices'));
         $pistes = implode(', ', (array) config('veille_entreprises.potentiel_ia.pistes'));
+        $money = fn (int $v) => number_format($v / 1000, 0, ',', ' ').' k€';
+        $apport = $money((int) config('veille_entreprises.apport.min')).' à '.$money((int) config('veille_entreprises.apport.max'));
         $json = fn ($v) => json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         $result = $this->claude->json(
@@ -167,6 +170,7 @@ class Scorer
             config('assistant.anthropic.model_smart'),
             <<<PROMPT
 Tu rédiges la fiche d'une cible de rachat pour Guillaume Bretillard : repreneur, parcours dans l'agroalimentaire avec Olive et Marius (référencement GMS, gamme apéritif), qui veut moderniser l'entreprise reprise avec l'IA. Ne calcule ni financement ni note globale : le code s'en charge. N'invente aucun chiffre ; appuie-toi sur les faits fournis.
+Apport disponible pour un rachat : {$apport}. Ce montant fait foi, même si la stratégie fournie en cite un autre ; la finançabilité est celle du bloc FINANCEMENT.
 
 Potentiel de modernisation par l'IA (0 à 10, 10 = très peu modernisée et très améliorable), indices :
 - {$indices}
