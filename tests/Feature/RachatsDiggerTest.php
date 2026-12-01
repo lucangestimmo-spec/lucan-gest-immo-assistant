@@ -55,6 +55,8 @@ class RachatsDiggerTest extends TestCase
         $this->assertTrue($digger->isEligible($make(['revenue' => null], '11')), 'CA inconnu, 10 à 19 salariés');
         $this->assertFalse($digger->isEligible($make(['revenue' => null], '03')), 'CA inconnu, 6 à 9 salariés');
         $this->assertFalse($digger->isEligible($make(['revenue' => 1_500_000])));
+        $this->assertFalse($digger->isEligible($make(['revenue' => 3_000_000, 'triaged_at' => null])), 'Pas encore triée');
+        $this->assertFalse($digger->isEligible($make(['revenue' => 3_000_000, 'status' => 'ecarte'])), 'Écartée par le tri');
         $this->assertFalse($digger->isEligible($make(['revenue' => 3_000_000, 'ebe' => 420000, 'ebe_source' => 'comptes_publies'])));
     }
 
@@ -181,7 +183,7 @@ class RachatsDiggerTest extends TestCase
     {
         return $attributes + [
             'siren' => $siren, 'name' => 'CONSERVERIE DU VENTOUX', 'type' => 'a_vendre', 'source' => 'bodacc', 'sector' => 'agroalimentaire',
-            'naf' => '10.39B', 'department' => '84', 'zone' => 'prioritaire', 'ebe_source' => 'inconnu', 'enriched_at' => now(),
+            'naf' => '10.39B', 'department' => '84', 'zone' => 'prioritaire', 'ebe_source' => 'inconnu', 'status' => 'nouveau', 'enriched_at' => now(), 'triaged_at' => now(),
             'details' => ['entreprise' => ['headcount_band' => $band]],
         ];
     }

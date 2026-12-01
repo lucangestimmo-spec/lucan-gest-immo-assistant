@@ -12,8 +12,9 @@ use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
- * Veille Rachat, étape 4 : filtre sans IA, tri par le petit modèle, fiche par le grand modèle,
- * note sur 100 calculée par le code critère par critère, financement sur l'EBE de référence.
+ * Veille Rachat, étape 4 : fiche par le grand modèle des cibles gardées par le tri, note sur 100 calculée par
+ * le code critère par critère, financement sur l'EBE de référence et la dette nette ; la fourchette d'une
+ * fouille peut encore écarter la cible, jamais un prix estimé.
  */
 class RachatsScorerTest extends TestCase
 {
@@ -38,19 +39,52 @@ class RachatsScorerTest extends TestCase
         $this->travelTo(now()->setDate(2026, 12, 1)->setTime(7, 0));
     }
 
-    public function test_known_ebe_below_threshold_or_unfinanceable_price_is_discarded_without_ai(): void
+    public function test_net_debt_lowers_terre_et_mer_capacity_and_estimated_price(): void
     {
         $this->fakeClaude();
-        $low = $this->target(['ebe' => 150_000]);
-        $dug = $this->target(['ebe' => null, 'ebe_source' => 'fouille', 'ebe_low' => 90_000, 'ebe_high' => 180_000], '222222222');
-        $expensive = $this->target(['ebe' => 420_000, 'details' => ['annonce' => ['prix' => 2_600_000]]], '333333333');
+        $withoutDebt = $this->target(['name' => 'TERRE & MER PRODUCTION', 'revenue' => 10_531_967, 'ebe' => 393_369], '342790770');
+        $withDebt = $this->target(['name' => 'TERRE & MER PRODUCTION (MHPP)', 'revenue' => 10_531_967, 'ebe' => 393_369, 'details' => [
+            'dette_nette' => ['montant' => 1_788_997, 'dettes_financieres' => 1_788_997, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
+        ]], '342790771');
 
-        $report = app(Scorer::class)->run();
+        app(Scorer::class)->run();
 
-        $this->assertSame(['ecarte', 'filtre', 'EBE connu sous 200 k€'], [$low->refresh()->status, $low->details['tri']['par'], $low->details['tri']['raison']]);
-        $this->assertSame('fouille : EBE estimé sous 200 k€', $dug->refresh()->details['tri']['raison']);
-        $this->assertSame('prix hors capacité de financement', $expensive->refresh()->details['tri']['raison']);
-        $this->assertCount(3, $report['ecartees']);
+        $before = $withoutDebt->refresh()->details['fiche']['financement'];
+        $after = $withDebt->refresh()->details['fiche']['financement'];
+        // Plafond de dette ≈ 1 043 103 € (annuité 177 016 € sur 7 ans à 4,5 %), entièrement pris par 1 788 997 € de dette existante.
+        $this->assertEqualsWithDelta(1_043_103, $after['plafond_dette'], 5);
+        $this->assertSame([1_788_997, 0, 1_100_000], [$after['dette_existante'], $after['dette_possible'], $after['prix_max_estime']]);
+        $this->assertLessThan($before['prix_max_estime'], $after['prix_max_estime']);
+        $this->assertLessThan($before['dette_possible'], $after['dette_possible']);
+        // Prix estimé des titres : 393 369 × 5 − 1 788 997 = 177 848 €.
+        $this->assertSame([1_966_845, 177_848], [$before['prix_retenu'], $after['prix_retenu']]);
+        $this->assertSame('ratios', $withDebt->details['fiche']['dette_nette']['source']);
+    }
+
+    public function test_ateliers_bio_de_provence_is_scored_not_financeable_on_its_estimated_price_instead_of_being_discarded(): void
+    {
+        $this->fakeClaude();
+        $target = $this->target(['name' => 'ATELIERS BIO DE PROVENCE', 'naf' => '10.73Z', 'revenue' => 7_087_821, 'ebe' => 564_544, 'details' => [
+            'dette_nette' => ['montant' => 1_095_100, 'dettes_financieres' => 1_095_100, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
+        ]], '448199877');
+
+        app(Scorer::class)->run();
+
+        $target->refresh();
+        $financing = $target->details['fiche']['financement'];
+        $this->assertSame(['nouveau', 'non', true, 1_727_620], [$target->status, $financing['finançable'], $financing['prix_estime'], $financing['prix_retenu']]);
+        $this->assertNotNull($target->score);
+        $this->assertSame(17.5, $target->details['fiche']['detail_score'][0]['points'], 'Rentabilité pleine, finançabilité 0 : la note baisse');
+    }
+
+    public function test_dig_range_below_threshold_discards_the_target_before_its_card(): void
+    {
+        $this->fakeClaude();
+        $target = $this->target(['ebe' => null, 'ebe_source' => 'fouille', 'ebe_low' => 90_000, 'ebe_high' => 180_000]);
+
+        app(Scorer::class)->run();
+
+        $this->assertSame(['ecarte', 'fouille : EBE estimé sous 200 k€'], [$target->refresh()->status, $target->details['tri']['raison']]);
         Http::assertNothingSent();
     }
 
@@ -80,18 +114,6 @@ class RachatsScorerTest extends TestCase
         // (0,3 + 0,75) / 2 × 35 = 18,375 → 18,4 ; avec un prix mais sans EBE : (0,3 + 0,3) / 2 × 35 = 10,5.
         $this->assertSame(18.4, $noPrice->refresh()->details['fiche']['detail_score'][0]['points']);
         $this->assertSame(10.5, $withPrice->refresh()->details['fiche']['detail_score'][0]['points']);
-    }
-
-    public function test_irrelevant_target_is_discarded_by_the_small_model_without_a_card(): void
-    {
-        $this->triage = ['pertinent' => false, 'secteur' => 'autre', 'raison' => 'Holding sans activité'];
-        $this->fakeClaude();
-        $target = $this->target();
-
-        app(Scorer::class)->run();
-
-        $this->assertSame(['ecarte', 'tri', 'Holding sans activité'], [$target->refresh()->status, $target->details['tri']['par'], $target->details['tri']['raison']]);
-        Http::assertSentCount(1);
     }
 
     public function test_retained_target_gets_a_card_and_a_score_computed_criterion_by_criterion(): void
@@ -124,7 +146,6 @@ class RachatsScorerTest extends TestCase
             && str_contains($request['messages'][0]['content'], 'Biscuiterie écartée (agroalimentaire, 55/100) : Pas intéressé — trop loin de mes marques')
             && str_contains($request['messages'][0]['content'], '"annuite_max":189000')
             && str_contains($request['system'], 'Apport disponible pour un rachat : 800 k€ à 1 100 k€.'));
-        Http::assertSent(fn (Request $request) => $request['model'] === 'claude-haiku-5-5' && $request['max_tokens'] === 2000);
     }
 
     public function test_dug_range_uses_its_low_bound_and_the_dig_coefficient(): void
@@ -140,20 +161,6 @@ class RachatsScorerTest extends TestCase
         $this->assertSame(['bas' => 250_000, 'haut' => 380_000], $target->details['fiche']['ebe_fourchette']);
         // Financement calculé sur la fourchette basse : 250 000 × 0,75 × 0,60.
         $this->assertSame(112_500, $target->details['fiche']['financement']['annuite_max']);
-    }
-
-    public function test_anonymous_listing_takes_sector_and_department_from_triage_and_respects_the_zone_rule(): void
-    {
-        $this->triage = ['pertinent' => true, 'secteur' => 'autre', 'departement' => '59', 'raison' => 'Logiciel B2B'];
-        $this->fakeClaude();
-        $listing = AcquisitionTarget::create([
-            'listing_key' => 'fusacq.com|v1', 'name' => 'Éditeur de logiciels', 'type' => 'a_vendre', 'source' => 'annonce',
-            'ebe' => 300_000, 'ebe_source' => 'annonce', 'enriched_at' => now(), 'details' => ['annonce' => ['region' => 'Nord']],
-        ]);
-
-        app(Scorer::class)->run();
-
-        $this->assertSame(['ecarte', 'autre', '59', 'hors_zone', 'hors zone'], [$listing->refresh()->status, $listing->sector, $listing->department, $listing->zone, $listing->details['tri']['raison']]);
     }
 
     public function test_dug_target_is_scored_again_and_budget_suspends_scoring(): void
@@ -181,7 +188,7 @@ class RachatsScorerTest extends TestCase
         return AcquisitionTarget::create($attributes + [
             'siren' => $siren, 'name' => 'CONSERVERIE DU VENTOUX', 'type' => 'a_vendre', 'source' => 'bodacc', 'sector' => 'agroalimentaire',
             'naf' => '10.39B', 'department' => '84', 'zone' => 'prioritaire', 'revenue' => 3_200_000, 'ebe' => 420_000,
-            'ebe_source' => 'comptes_publies', 'accounts_year' => '2025', 'enriched_at' => now(),
+            'ebe_source' => 'comptes_publies', 'accounts_year' => '2025', 'enriched_at' => now(), 'triaged_at' => now(),
             'details' => ['entreprise' => ['headcount_band' => '12', 'oldest_manager_birth_year' => 1958, 'city' => 'CARPENTRAS']],
         ]);
     }

@@ -59,6 +59,19 @@ class FinancingTest extends TestCase
         $this->assertSame(1_100_000 + $debt + 200_000, $this->financing()->compute(420_000, null, 200_000)['prix_max_estime']);
     }
 
+    public function test_existing_net_debt_is_taken_out_of_the_acquisition_debt(): void
+    {
+        $free = $this->financing()->compute(420_000, 2_000_000);
+        $indebted = $this->financing()->compute(420_000, 2_000_000, 0, 500_000);
+        $netCash = $this->financing()->compute(420_000, 2_000_000, 0, -300_000);
+
+        $this->assertEqualsWithDelta(1_113_720 - 500_000, $indebted['dette_possible'], 50);
+        $this->assertSame($free['plafond_dette'], $indebted['plafond_dette']);
+        $this->assertSame($free['prix_max_estime'] - 500_000, $indebted['prix_max_estime']);
+        $this->assertSame([$free['dette_possible'], -300_000], [$netCash['dette_possible'], $netCash['dette_existante']], 'Une trésorerie nette n\'augmente pas la dette possible');
+        $this->assertSame(0, $this->financing()->compute(420_000, null, 0, 2_000_000)['dette_possible'], 'Jamais négative');
+    }
+
     public function test_unknown_price_gives_only_the_maximum_price_and_negative_ebe_gives_no_debt(): void
     {
         $unknown = $this->financing()->compute(420_000);

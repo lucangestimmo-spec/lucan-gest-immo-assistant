@@ -4,15 +4,16 @@ namespace App\Services\Rachats;
 
 use App\Models\AcquisitionTarget;
 use App\Services\Rachats\Sources\Bodacc;
+use App\Services\Rachats\Sources\Inpi;
 use App\Services\Rachats\Sources\PublishedAccounts;
 use App\Services\Rachats\Sources\RechercheEntreprises;
-use App\Services\Rachats\Sources\Website;
 use Throwable;
 
 /**
- * Étape 3 de la veille Rachat : fiche, comptes publiés (EBE), procédures passées et site internet
- * de chaque cible avec SIREN ; chiffres de l'annonce pour une annonce anonyme. Une cible n'est
- * enrichie qu'une fois. Le site n'est cherché que si le budget IA du mois le permet.
+ * Étape 3 de la veille Rachat, sources gratuites seulement : fiche, comptes publiés (EBE), dette
+ * financière nette du dernier bilan et procédures passées de chaque cible avec SIREN ; chiffres de
+ * l'annonce pour une annonce anonyme. Une cible n'est enrichie qu'une fois. Le site internet est
+ * cherché plus tard, après le tri (Triage), pour les seules cibles gardées.
  */
 class Enricher
 {
@@ -20,8 +21,7 @@ class Enricher
         private RechercheEntreprises $companies,
         private PublishedAccounts $accounts,
         private Bodacc $bodacc,
-        private Website $website,
-        private Budget $budget,
+        private Inpi $inpi,
     ) {}
 
     /**
@@ -67,17 +67,12 @@ class Enricher
                     'department' => $target->department ?? $company['department'],
                 ]);
             }
-            [$website, $site] = match (true) {
-                $company === null => [null, ['statut' => 'fiche introuvable']],
-                ! self::ebeUnknownOrEnough($updates) => [null, ['statut' => 'non cherché (EBE sous le seuil)']],
-                default => $this->website($company),
-            };
-            $updates['website'] = $website;
             $updates['details'] = array_merge((array) $target->details, array_filter([
                 'entreprise' => $company,
                 'comptes' => $accounts,
                 'procedures' => $procedures,
-            ], fn ($v) => $v !== null), ['site' => $site]);
+                'dette_nette' => $this->netDebt($target->siren, $accounts),
+            ], fn ($v) => $v !== null));
         } else {
             $updates += $this->figures([], $listing, null);
         }
@@ -113,42 +108,57 @@ class Enricher
     }
 
     /** EBE inconnu (dont comptes trop anciens) ou au moins égal au seuil : la cible reste candidate. */
-    public static function ebeUnknownOrEnough(array $figures): bool
+    public static function ebeUnknownOrEnough(AcquisitionTarget $target): bool
     {
-        return in_array($figures['ebe_source'], ['inconnu', 'comptes_anciens'], true)
-            || $figures['ebe'] === null
-            || $figures['ebe'] >= (int) config('veille_entreprises.ebe_min');
+        $ebe = $target->ebe_source === 'fouille' ? $target->ebe_high : $target->ebe;
+
+        return in_array($target->ebe_source, ['inconnu', 'comptes_anciens', null], true)
+            || $ebe === null
+            || $ebe >= (int) config('veille_entreprises.ebe_min');
     }
 
-    /** @return array{0: ?string, 1: array<string, mixed>} adresse du site et indices relevés */
-    private function website(array $company): array
+    /**
+     * Dette financière nette du dernier bilan : bilan INPI si le compte est configuré (dettes − trésorerie),
+     * sinon ratios publics (dettes financières hors découverts, trésorerie inconnue donc non déduite).
+     *
+     * @return array{montant: int, dettes_financieres: int, tresorerie: ?int, annee: ?string, source: string, note?: string}|null
+     */
+    private function netDebt(string $siren, array $accounts): ?array
     {
-        if (! $this->budget->allows((float) config('veille_entreprises.enrichissement.cout_estime_site_usd'))) {
-            return [null, ['statut' => 'budget IA du mois atteint']];
+        if ($this->inpi->enabled()) {
+            try {
+                $sheet = $this->inpi->balanceSheet($siren);
+                if ($sheet) {
+                    return [
+                        'montant' => $sheet['net_debt'], 'dettes_financieres' => $sheet['financial_debt'], 'tresorerie' => $sheet['cash'],
+                        'annee' => $sheet['closing_date'] ? substr($sheet['closing_date'], 0, 4) : null, 'source' => 'inpi',
+                    ];
+                }
+            } catch (Throwable $e) {
+                report($e);
+            }
         }
-        try {
-            $url = $this->website->find($company);
-        } catch (Throwable $e) {
-            report($e);
 
-            return [null, ['statut' => 'recherche du site en échec']];
-        }
-        if ($url === null) {
-            return [null, ['statut' => 'aucun site trouvé']];
+        foreach ($accounts as $exercise) {
+            $debt = PublishedAccounts::financialDebt($exercise);
+            if ($debt !== null) {
+                return [
+                    'montant' => $debt, 'dettes_financieres' => $debt, 'tresorerie' => null, 'annee' => $exercise['year'], 'source' => 'ratios',
+                    'note' => 'dettes financières hors découverts, trésorerie inconnue (non déduite) : dette nette probablement surestimée',
+                ];
+            }
         }
 
-        return [$url, ['statut' => 'lu'] + $this->website->signals($url)];
+        return null;
     }
 
     private function line(AcquisitionTarget $target): string
     {
         $money = fn (?int $v) => $v === null ? '?' : number_format($v / 1000, 0, ',', ' ').' k€';
-        $site = $target->details['site'] ?? [];
-        $siteText = $target->website
-            ? $target->website.(($site['online_sales'] ?? false) ? ' (vente en ligne)' : ' (sans vente en ligne)')
-            : ($site['statut'] ?? 'pas de site');
+        $debt = $target->details['dette_nette'] ?? null;
 
         return "#{$target->id} {$target->name} : CA {$money($target->revenue)}, EBE {$money($target->ebe)} ({$target->ebe_source}"
-            .($target->accounts_year ? " {$target->accounts_year}" : '').") ; site : {$siteText}";
+            .($target->accounts_year ? " {$target->accounts_year}" : '').')'
+            .($debt ? " ; dette nette {$money($debt['montant'])} ({$debt['source']} {$debt['annee']})" : '');
     }
 }

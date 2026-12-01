@@ -13,8 +13,9 @@ use Illuminate\Support\Sleep;
 use Tests\TestCase;
 
 /**
- * Veille Rachat, étape 3 : EBE des comptes publiés (confidentiel lu comme inconnu), sinon de l'annonce,
- * procédures passées, site trouvé par recherche web puis page d'accueil analysée, budget IA respecté.
+ * Veille Rachat, étape 3 (sources gratuites, aucun appel à l'IA) : EBE des comptes publiés (confidentiel lu
+ * comme inconnu, exercice ancien traité comme inconnu), sinon de l'annonce ; dette financière nette du dernier
+ * bilan (INPI si configuré, sinon ratios publics) ; procédures passées.
  */
 class RachatsEnricherTest extends TestCase
 {
@@ -23,21 +24,19 @@ class RachatsEnricherTest extends TestCase
     /** Exercices renvoyés par le jeu ratios_inpi_bce. */
     private array $accounts = [];
 
-    /** Réponse JSON du modèle pour la recherche du site. */
-    private string $siteAnswer = '{"site": "https://www.conserverie-ventoux.fr/accueil"}';
-
     protected function setUp(): void
     {
         parent::setUp();
         $this->travelTo(now()->setDate(2026, 12, 1)->setTime(7, 0));
         Sleep::fake();
+        config(['veille_entreprises.inpi.username' => null, 'veille_entreprises.inpi.password' => null]);
         $this->accounts = [
             $this->exercise('2025-12-31', 3200000, 420000, 'Public'),
             $this->exercise('2024-12-31', 3000000, 380000, 'Public'),
         ];
     }
 
-    public function test_enriches_a_company_with_published_ebe_past_procedures_and_website_signals(): void
+    public function test_enriches_a_company_with_published_ebe_net_debt_and_past_procedures_without_ai(): void
     {
         $this->fakeSources();
         $target = $this->target();
@@ -46,18 +45,43 @@ class RachatsEnricherTest extends TestCase
 
         $target->refresh();
         $this->assertSame([3200000, 420000, 'comptes_publies', '2025'], [$target->revenue, $target->ebe, $target->ebe_source, $target->accounts_year]);
-        $this->assertSame('https://www.conserverie-ventoux.fr/', $target->website, 'Ramené à la page d\'accueil');
         $this->assertSame([['date' => '2019-03-04', 'jugement' => 'Jugement arrêtant le plan de sauvegarde', 'url' => 'https://www.bodacc.fr/x']], $target->details['procedures']);
-        $site = $target->details['site'];
-        $this->assertSame([true, false, ['facebook'], 2016], [$site['online_sales'], $site['pro_area'], $site['social'], $site['copyright_year']]);
         $this->assertSame(1958, $target->details['entreprise']['oldest_manager_birth_year']);
-        $this->assertStringContainsString('CA 3 200 k€, EBE 420 k€ (comptes_publies 2025)', $report['enrichies'][0]);
-        $this->assertNotNull($target->enriched_at);
-
-        // 1 000 tokens en entrée et 200 en sortie au tarif de Sonnet, plus une recherche web.
-        $this->assertEqualsWithDelta(0.002 + 0.002 + 0.01, app(Budget::class)->spentThisMonth(), 0.0001);
+        // Dettes financières = capacité de remboursement 2,5 × CAF (10 % de 3,2 M€ = 320 000) = 800 000 ; trésorerie inconnue.
+        $this->assertSame(['montant' => 800_000, 'dettes_financieres' => 800_000, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
+            array_diff_key($target->details['dette_nette'], ['note' => 1]));
+        $this->assertStringContainsString('CA 3 200 k€, EBE 420 k€ (comptes_publies 2025) ; dette nette 800 k€ (ratios 2025)', $report['enrichies'][0]);
+        $this->assertNull($target->website, 'Le site est cherché au tri, pas ici');
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'anthropic'));
 
         $this->assertSame([], app(Enricher::class)->run()['enrichies'], 'Une cible n\'est enrichie qu\'une fois');
+    }
+
+    public function test_net_debt_comes_from_the_inpi_balance_sheet_when_the_account_is_configured(): void
+    {
+        config(['veille_entreprises.inpi.username' => 'guillaume@example.fr', 'veille_entreprises.inpi.password' => 'secret']);
+        $this->fakeSources(inpiCells: [
+            ['code' => 'DU', 'm1' => '000000000900000'], ['code' => 'DV', 'm1' => '000000000050000'],
+            ['code' => 'CF', 'm1' => '000000000300000'], ['code' => 'CD', 'm1' => '000000000020000'],
+        ]);
+        $target = $this->target();
+
+        app(Enricher::class)->run();
+
+        // 900 000 + 50 000 de dettes − (300 000 + 20 000) de trésorerie.
+        $this->assertSame(['montant' => 630_000, 'dettes_financieres' => 950_000, 'tresorerie' => 320_000, 'annee' => '2025', 'source' => 'inpi'],
+            $target->refresh()->details['dette_nette']);
+    }
+
+    public function test_net_debt_is_unknown_when_the_income_statement_is_confidential(): void
+    {
+        $this->accounts = [$this->exercise('2025-12-31', 0, 0, 'Partiellement confidentiel (RAPCAC)')];
+        $this->fakeSources();
+        $target = $this->target();
+
+        app(Enricher::class)->run();
+
+        $this->assertArrayNotHasKey('dette_nette', $target->refresh()->details, 'Sans CA public, la CAF est inconnue');
     }
 
     public function test_confidential_income_statement_falls_back_to_an_older_public_year_or_to_unknown(): void
@@ -90,21 +114,7 @@ class RachatsEnricherTest extends TestCase
         app(Enricher::class)->run();
 
         $this->assertSame([60000, 'comptes_anciens', '2022'], [$target->refresh()->ebe, $target->ebe_source, $target->accounts_year]);
-        $this->assertSame('https://www.conserverie-ventoux.fr/', $target->website, 'EBE traité comme inconnu : le site est cherché');
-    }
-
-    public function test_website_is_not_searched_when_a_recent_ebe_is_below_the_threshold(): void
-    {
-        $this->accounts = [$this->exercise('2023-12-31', 1453000, 150000, 'Public')];
-        $this->fakeSources();
-        $target = $this->target();
-
-        app(Enricher::class)->run();
-
-        $this->assertSame([150000, 'comptes_publies'], [$target->refresh()->ebe, $target->ebe_source], 'Exercice de moins de 3 ans : publié');
-        $this->assertNull($target->website);
-        $this->assertSame('non cherché (EBE sous le seuil)', $target->details['site']['statut']);
-        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'anthropic'));
+        $this->assertTrue(Enricher::ebeUnknownOrEnough($target));
     }
 
     public function test_haiku_prompt_over_100k_tokens_is_priced_at_the_long_prompt_rate(): void
@@ -132,33 +142,6 @@ class RachatsEnricherTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_website_is_not_searched_once_the_monthly_budget_is_reached(): void
-    {
-        $this->fakeSources();
-        AgentRun::create(['agent' => 'rachats-fiche', 'model' => 'claude-sonnet-5-5', 'input_tokens' => 7_500_000, 'output_tokens' => 0]);
-        $target = $this->target();
-
-        app(Enricher::class)->run();
-
-        $this->assertNull($target->refresh()->website);
-        $this->assertSame('budget IA du mois atteint', $target->details['site']['statut']);
-        $this->assertSame(420000, $target->ebe, 'Les sources gratuites passent quand même');
-        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'anthropic'));
-    }
-
-    public function test_directory_page_is_never_kept_as_the_company_website(): void
-    {
-        $this->siteAnswer = '{"site": "https://www.societe.com/societe/conserverie-du-ventoux-111111111.html"}';
-        $this->fakeSources();
-        $target = $this->target();
-
-        app(Enricher::class)->run();
-
-        $this->assertNull($target->refresh()->website);
-        $this->assertSame('aucun site trouvé', $target->details['site']['statut']);
-        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'societe.com'));
-    }
-
     private function target(string $siren = '111111111'): AcquisitionTarget
     {
         return AcquisitionTarget::create([
@@ -167,7 +150,7 @@ class RachatsEnricherTest extends TestCase
         ]);
     }
 
-    private function fakeSources(): void
+    private function fakeSources(array $inpiCells = []): void
     {
         Http::preventStrayRequests();
         Http::fake([
@@ -186,16 +169,13 @@ class RachatsEnricherTest extends TestCase
                     'jugement' => json_encode(['nature' => 'Jugement arrêtant le plan de sauvegarde']), 'url_complete' => 'https://www.bodacc.fr/x'],
                 ['id' => 'B2', 'dateparution' => '2025-06-01', 'familleavis' => 'dpc', 'familleavis_lib' => 'Dépôts des comptes', 'registre' => ['111111111']],
             ]),
-            'api.anthropic.com/*' => fn () => Http::response([
-                'content' => [
-                    ['type' => 'server_tool_use', 'id' => 'srv_1', 'name' => 'web_search', 'input' => ['query' => 'Conserverie du Ventoux Carpentras']],
-                    ['type' => 'web_search_tool_result', 'tool_use_id' => 'srv_1', 'content' => []],
-                    ['type' => 'text', 'text' => $this->siteAnswer],
-                ],
-                'usage' => ['input_tokens' => 1000, 'output_tokens' => 200],
-            ]),
-            'www.conserverie-ventoux.fr/*' => Http::response('<html><head><meta name="generator" content="WordPress 5.2"></head><body>'
-                .'<a href="/panier">Mon panier</a> <a href="https://www.facebook.com/ventoux">Facebook</a> <footer>© 2016 Conserverie</footer></body></html>'),
+            'registre-national-entreprises.inpi.fr/api/sso/login' => Http::response(['token' => 'jeton-inpi']),
+            'registre-national-entreprises.inpi.fr/api/companies/*' => Http::response(['bilans' => [], 'bilansSaisis' => [
+                ['confidentiality' => 'Public', 'deleted' => false, 'bilanSaisi' => ['bilan' => [
+                    'identite' => ['dateClotureExercice' => '2025-12-31 '],
+                    'detail' => ['pages' => [['numero' => 1, 'liasses' => $inpiCells]]],
+                ]]],
+            ]]),
         ]);
     }
 
@@ -204,7 +184,7 @@ class RachatsEnricherTest extends TestCase
         return [
             'siren' => '111111111', 'date_cloture_exercice' => $closing, 'chiffre_d_affaires' => $revenue, 'ebe' => $ebe,
             'resultat_net' => 120000, 'marge_ebe' => $revenue ? round($ebe / $revenue * 100, 2) : 0, 'taux_d_endettement' => 45.0,
-            'confidentiality' => $confidentiality,
+            'caf_sur_ca' => $revenue ? 10.0 : null, 'capacite_de_remboursement' => 2.5, 'confidentiality' => $confidentiality,
         ];
     }
 }

@@ -10,7 +10,21 @@ use Illuminate\Support\Facades\Http;
  */
 class PublishedAccounts
 {
-    /** @return list<array{year: string, closing_date: string, revenue: ?int, ebe: ?int, net_income: ?int, ebe_margin: ?float, debt_ratio: ?float, equity_ratio: ?float, liquidity_ratio: ?float, confidentiality: ?string}> */
+    /**
+     * Dettes financières d'un exercice, hors concours bancaires courants : capacité de remboursement
+     * (DS+DT+DU+DV−EH, divisé par la CAF) × CAF (caf_sur_ca × CA). Null sans CA public ou si la CAF est négative.
+     */
+    public static function financialDebt(array $exercise): ?int
+    {
+        if ($exercise['revenue'] === null || $exercise['caf_margin'] === null || $exercise['repayment_capacity'] === null) {
+            return null;
+        }
+        $caf = $exercise['caf_margin'] / 100 * $exercise['revenue'];
+
+        return $caf > 0 ? max(0, (int) round($exercise['repayment_capacity'] * $caf)) : null;
+    }
+
+    /** @return list<array{year: string, closing_date: string, revenue: ?int, ebe: ?int, net_income: ?int, ebe_margin: ?float, debt_ratio: ?float, equity_ratio: ?float, liquidity_ratio: ?float, caf_margin: ?float, repayment_capacity: ?float, confidentiality: ?string}> */
     public function forSiren(string $siren, ?int $years = null): array
     {
         $response = Http::timeout(20)->retry(2, 2000, throw: false)->get(config('veille_entreprises.enrichissement.ratios_url'), [
@@ -35,6 +49,9 @@ class PublishedAccounts
                 // Ratios du bilan, publiés même quand le compte de résultat est confidentiel.
                 'equity_ratio' => $r['autonomie_financiere'] ?? null,
                 'liquidity_ratio' => $r['ratio_de_liquidite'] ?? null,
+                // Pour les dettes financières : CAF en % du CA, et dettes financières (hors découverts) ÷ CAF.
+                'caf_margin' => $confidential ? null : ($r['caf_sur_ca'] ?? null),
+                'repayment_capacity' => $r['capacite_de_remboursement'] ?? null,
                 'confidentiality' => $r['confidentiality'] ?? null,
             ];
         }, (array) $response->json('results', []));

@@ -8,16 +8,13 @@ use App\Services\Claude;
 use Throwable;
 
 /**
- * Étape 4 de la veille Rachat : tri et notation.
- *   1. filtre sans IA : EBE connu sous le seuil, fourchette de fouille sous le seuil, prix hors capacité ;
- *   2. tri par le petit modèle : pertinent ou non (et secteur, département d'une annonce anonyme) ;
- *   3. fiche par le grand modèle (JSON), notes partielles comprises.
- * Le financement et la note sur 100 sont calculés par le code, critère par critère, avec les poids de
- * la config. Une cible écartée est gardée en base (status « ecarte »), jamais montrée.
+ * Étape 4 de la veille Rachat : notation des cibles gardées par le tri (Triage), après une éventuelle fouille.
+ * Fiche par le grand modèle (JSON), notes partielles comprises ; le financement (Financing) et la note sur
+ * 100 sont calculés par le code, critère par critère, avec les poids de la config.
  */
 class Scorer
 {
-    public function __construct(private Claude $claude, private Classifier $classifier, private Budget $budget) {}
+    public function __construct(private Claude $claude, private Budget $budget) {}
 
     /**
      * Cibles nouvelles enrichies pas encore notées, ou fouillées depuis leur dernière note.
@@ -29,12 +26,12 @@ class Scorer
     {
         $query = $ids !== []
             ? AcquisitionTarget::whereIn('id', $ids)
-            : AcquisitionTarget::where('status', 'nouveau')->whereNotNull('enriched_at')
+            : AcquisitionTarget::where('status', 'nouveau')->whereNotNull('triaged_at')
                 ->where(fn ($q) => $q->whereNull('scored_at')->orWhereColumn('dug_at', '>', 'scored_at'));
         $report = ['notees' => [], 'ecartees' => [], 'erreurs' => []];
 
         foreach ($query->orderBy('id')->get() as $target) {
-            if (! $this->budget->allows((float) config('veille_entreprises.notation.cout_estime_tri_usd') + (float) config('veille_entreprises.notation.cout_estime_fiche_usd'))) {
+            if (! $this->budget->allows((float) config('veille_entreprises.notation.cout_estime_fiche_usd'))) {
                 $report['erreurs'][] = 'budget IA du mois atteint : notation suspendue';
 
                 break;
@@ -54,29 +51,14 @@ class Scorer
     public function score(AcquisitionTarget $target): string
     {
         $label = "#{$target->id} {$target->name}";
-        $financing = $this->financing($target);
+        $financing = Financing::forTarget($target);
 
-        $reason = $this->prefilter($target, $financing);
+        // Après une fouille : sa fourchette peut écarter la cible.
+        $reason = Triage::prefilter($target, $financing);
         if ($reason !== null) {
-            $this->discard($target, 'filtre', $reason);
+            Triage::discard($target, 'filtre', $reason);
 
             return "{$label} : {$reason}";
-        }
-
-        $triage = $this->triage($target);
-        if ($triage['secteur'] === 'exclu' || ! $triage['pertinent']) {
-            $this->discard($target, 'tri', (string) ($triage['raison'] ?? 'non pertinent'));
-
-            return "{$label} : ".($triage['raison'] ?? 'non pertinent');
-        }
-        if ($target->siren === null) {
-            $department = $target->department ?? (isset($triage['departement']) ? (string) $triage['departement'] : null);
-            $target->fill(['sector' => $triage['secteur'], 'department' => $department, 'zone' => $this->classifier->zone($department)]);
-            if (! $this->classifier->keepsZone($target->sector, $target->zone)) {
-                $this->discard($target, 'filtre', 'hors zone');
-
-                return "{$label} : hors zone";
-            }
         }
 
         $card = $this->card($target, $financing);
@@ -88,71 +70,6 @@ class Scorer
         ]);
 
         return "{$label} : {$score}/100";
-    }
-
-    /** EBE de référence : publié, de l'annonce ou ancien ; fourchette basse d'une fouille. */
-    public static function referenceEbe(AcquisitionTarget $target): ?int
-    {
-        return $target->ebe_source === 'fouille' ? $target->ebe_low : $target->ebe;
-    }
-
-    /**
-     * Financement calculé sur l'EBE de référence. Sans prix demandé, le prix est estimé à EBE × multiple
-     * (notation.multiple_ebe_defaut) et signalé comme tel.
-     *
-     * @return array<string, mixed>|null
-     */
-    private function financing(AcquisitionTarget $target): ?array
-    {
-        $ebe = self::referenceEbe($target);
-        if ($ebe === null) {
-            return null;
-        }
-        $listing = (array) ($target->details['annonce'] ?? []);
-        $asked = isset($listing['prix']) ? (int) $listing['prix'] : null;
-        $price = $asked ?? (int) round(max(0, $ebe) * (float) config('veille_entreprises.notation.multiple_ebe_defaut'));
-
-        return Financing::fromConfig()->compute($ebe, $price, (int) ($listing['credit_vendeur'] ?? 0))
-            + ['prix_retenu' => $price, 'prix_estime' => $asked === null];
-    }
-
-    private function prefilter(AcquisitionTarget $target, ?array $financing): ?string
-    {
-        $min = (int) config('veille_entreprises.ebe_min');
-
-        return match (true) {
-            in_array($target->ebe_source, ['comptes_publies', 'annonce'], true) && $target->ebe !== null && $target->ebe < $min => 'EBE connu sous '.($min / 1000).' k€',
-            $target->ebe_source === 'fouille' && $target->ebe_high !== null && $target->ebe_high < $min => 'fouille : EBE estimé sous '.($min / 1000).' k€',
-            ($financing['finançable'] ?? null) === 'non' && ! $financing['prix_estime'] => 'prix hors capacité de financement',
-            default => null,
-        };
-    }
-
-    private function discard(AcquisitionTarget $target, string $by, string $reason): void
-    {
-        $target->update([
-            'status' => 'ecarte',
-            'scored_at' => now(),
-            'details' => array_merge((array) $target->details, ['tri' => ['par' => $by, 'raison' => $reason, 'date' => now()->toDateString()]]),
-        ]);
-    }
-
-    /** @return array{pertinent: bool, secteur: string, departement?: ?string, raison?: string} */
-    private function triage(AcquisitionTarget $target): array
-    {
-        $sectors = collect((array) config('veille_entreprises.secteurs'))
-            ->map(fn ($s, $key) => "- {$key} : {$s['detail']}")->implode("\n");
-        $result = $this->claude->json(
-            'rachats-tri',
-            config('assistant.anthropic.model_fast'),
-            "Tu fais le premier tri de la veille Rachat de Guillaume Bretillard, qui cherche des entreprises rentables à racheter, améliorables par l'IA, finançables avec un apport de 0,8 à 1,1 M€.\nSecteurs recherchés :\n{$sectors}\nExclus : restauration (restaurants, restauration rapide, franchises de restauration), et toute activité sans valeur reprenable (holding vide, SCI, activité purement personnelle).\nUne entreprise en difficulté n'est pas écartée pour cette seule raison.\nFormat : {\"pertinent\": true ou false, \"secteur\": \"agroalimentaire\" | \"loisirs\" | \"autre\" | \"exclu\", \"departement\": \"numéro si on peut le déduire, sinon null\", \"raison\": \"une phrase\"}",
-            $this->summary($target),
-            // Le petit modèle réfléchit avant de répondre : la réflexion compte dans cette limite.
-            2000,
-        );
-        $sector = in_array($result['secteur'] ?? null, ['agroalimentaire', 'loisirs', 'autre', 'exclu'], true) ? $result['secteur'] : ($target->sector ?? 'autre');
-
-        return ['pertinent' => (bool) ($result['pertinent'] ?? false), 'secteur' => $target->siren ? ($target->sector ?? $sector) : $sector] + $result;
     }
 
     /** @return array<string, mixed> fiche du grand modèle, valeurs contrôlées */
@@ -170,7 +87,8 @@ class Scorer
             config('assistant.anthropic.model_smart'),
             <<<PROMPT
 Tu rédiges la fiche d'une cible de rachat pour Guillaume Bretillard : repreneur, parcours dans l'agroalimentaire avec Olive et Marius (référencement GMS, gamme apéritif), qui veut moderniser l'entreprise reprise avec l'IA. Ne calcule ni financement ni note globale : le code s'en charge. N'invente aucun chiffre ; appuie-toi sur les faits fournis.
-Apport disponible pour un rachat : {$apport}. Ce montant fait foi, même si la stratégie fournie en cite un autre ; la finançabilité est celle du bloc FINANCEMENT.
+Apport disponible pour un rachat : {$apport}. Ce montant fait foi, même si la stratégie fournie en cite un autre ; la finançabilité est celle du bloc FINANCEMENT (dette financière nette de la cible déjà déduite).
+Les identifiants d'annonces BODACC (par exemple A202602273110 dans une URL) sont des numéros d'annonce, pas des dates : la date d'une publication est son champ « date ».
 
 Potentiel de modernisation par l'IA (0 à 10, 10 = très peu modernisée et très améliorable), indices :
 - {$indices}
@@ -184,7 +102,7 @@ PROMPT,
             implode("\n\n", [
                 'STRATÉGIE DE GUILLAUME'."\n".($strategy?->content ?? '(aucune stratégie validée)'),
                 'MES DÉCISIONS RÉCENTES (exemples)'."\n".($this->examples() ?: '(aucune)'),
-                'CIBLE'."\n".$this->summary($target),
+                'CIBLE'."\n".Triage::summary($target),
                 'COMPTES PUBLIÉS'."\n".$json($target->details['comptes'] ?? []),
                 'FOUILLE'."\n".$json(array_diff_key((array) ($target->details['fouille'] ?? []), ['faits' => 1])),
                 'SITE INTERNET'."\n".$json($target->details['site'] ?? null),
@@ -224,7 +142,7 @@ PROMPT,
     {
         $weights = (array) config('veille_entreprises.poids');
         $cfg = (array) config('veille_entreprises.notation');
-        $ebe = self::referenceEbe($target);
+        $ebe = Financing::referenceEbe($target);
 
         if ($ebe === null) {
             // EBE inconnu : financement incalculable ; part « prix inconnu » si le prix l'est aussi.
@@ -286,6 +204,7 @@ PROMPT,
             // Prix estimé (EBE × multiple) quand l'annonce n'en donne pas.
             'prix_estime' => ($financing['prix_estime'] ?? false) ? $financing['prix_retenu'] : null,
             'date_limite_offre' => $listing['date_limite'] ?? null,
+            'dette_nette' => $target->details['dette_nette'] ?? null,
             'financement' => $financing,
             'potentiel_ia' => $card['potentiel_ia'],
             'pistes_ia' => $card['pistes_ia'],
@@ -298,25 +217,6 @@ PROMPT,
             'resume' => $card['resume'],
             'confiance' => $card['confiance'],
         ];
-    }
-
-    private function summary(AcquisitionTarget $target): string
-    {
-        $company = (array) ($target->details['entreprise'] ?? []);
-        $listing = (array) ($target->details['annonce'] ?? []);
-
-        return implode("\n", array_filter([
-            "Nom : {$target->name}".($target->siren ? " (SIREN {$target->siren})" : ' (annonce anonyme)'),
-            "Type : {$target->type} ; source : {$target->source}",
-            $target->naf ? "NAF : {$target->naf} ; secteur : {$target->sector}" : null,
-            $target->department ? "Département : {$target->department}" : null,
-            $company ? 'Fiche : '.json_encode(array_intersect_key($company, array_flip(['city', 'headcount_band', 'created_on', 'legal_form', 'oldest_manager_birth_year'])), JSON_UNESCAPED_UNICODE) : null,
-            $target->revenue !== null ? "CA : {$target->revenue} €" : null,
-            $target->ebe !== null ? "EBE : {$target->ebe} € ({$target->ebe_source}, {$target->accounts_year})" : null,
-            $target->ebe_source === 'fouille' ? "EBE estimé : {$target->ebe_low} à {$target->ebe_high} €" : null,
-            $listing ? 'Annonce : '.json_encode($listing, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null,
-            isset($target->details['titre']) ? "Titre : {$target->details['titre']}" : null,
-        ]));
     }
 
     /** Mes décisions récentes, données en exemples (enregistrées à partir de l'étape 6). */

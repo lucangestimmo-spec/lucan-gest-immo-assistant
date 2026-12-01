@@ -35,6 +35,48 @@ class Inpi
             ->sortByDesc('closing_date')->values()->all();
     }
 
+    /**
+     * Dernier bilan saisi public : dettes financières (DS+DT+DU+DV), trésorerie (disponibilités CF−CG et
+     * valeurs mobilières de placement CD−CE) et dette nette. Codes de la liasse 2050-2051, colonne m1 (exercice N),
+     * ceux des formules publiées avec le jeu ratios_inpi_bce. Null sans bilan public lisible.
+     *
+     * @return array{closing_date: ?string, financial_debt: int, cash: int, net_debt: int}|null
+     */
+    public function balanceSheet(string $siren): ?array
+    {
+        $response = Http::withToken($this->token())->timeout(20)->retry(2, 2000, throw: false)
+            ->get(config('veille_entreprises.inpi.url')."/companies/{$siren}/attachments");
+        $response->throw();
+
+        $latest = collect((array) $response->json('bilansSaisis', []))
+            ->reject(fn ($b) => (bool) ($b['deleted'] ?? false) || ($b['confidentiality'] ?? '') !== 'Public')
+            ->sortByDesc(fn ($b) => $b['bilanSaisi']['bilan']['identite']['dateClotureExercice'] ?? '')
+            ->first();
+        if (! $latest) {
+            return null;
+        }
+
+        $codes = [];
+        foreach ((array) ($latest['bilanSaisi']['bilan']['detail']['pages'] ?? []) as $page) {
+            foreach ((array) ($page['liasses'] ?? []) as $cell) {
+                $codes[$cell['code'] ?? ''] = (int) ($cell['m1'] ?? 0);
+            }
+        }
+        if (! isset($codes['DU']) && ! isset($codes['CF'])) {
+            return null; // bilan simplifié ou incomplet : codes différents
+        }
+        $v = fn (string $code) => $codes[$code] ?? 0;
+        $debt = $v('DS') + $v('DT') + $v('DU') + $v('DV');
+        $cash = $v('CF') - $v('CG') + $v('CD') - $v('CE');
+
+        return [
+            'closing_date' => trim((string) ($latest['bilanSaisi']['bilan']['identite']['dateClotureExercice'] ?? '')) ?: null,
+            'financial_debt' => $debt,
+            'cash' => $cash,
+            'net_debt' => $debt - $cash,
+        ];
+    }
+
     private function token(): string
     {
         return Cache::remember('rachats:inpi:token', now()->addMinutes(30), function () {

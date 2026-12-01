@@ -32,10 +32,11 @@ class Digger
         private Budget $budget,
     ) {}
 
-    /** Mes secteurs, EBE inconnu (ou trop ancien), et assez gros : CA au seuil, ou effectif si le CA est inconnu. */
+    /** Gardée par le tri, EBE inconnu (ou trop ancien), et assez grosse : CA au seuil, ou effectif si le CA est inconnu. */
     public function isEligible(AcquisitionTarget $target): bool
     {
-        if ($target->sector === null || ! in_array($target->ebe_source, ['inconnu', 'comptes_anciens', null], true)) {
+        if ($target->triaged_at === null || $target->status !== 'nouveau' || $target->sector === null
+            || ! in_array($target->ebe_source, ['inconnu', 'comptes_anciens', null], true)) {
             return false;
         }
         $band = (string) ($target->details['entreprise']['headcount_band'] ?? '');
@@ -60,7 +61,7 @@ class Digger
     public function digEligible(?int $limit = null): array
     {
         $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
-        $targets = AcquisitionTarget::whereNull('dug_at')->whereNotNull('enriched_at')->get()
+        $targets = AcquisitionTarget::whereNull('dug_at')->whereNotNull('triaged_at')->where('status', 'nouveau')->get()
             ->filter(fn ($t) => $this->isEligible($t))
             ->sortBy([
                 fn ($a, $b) => ($b->sector === 'agroalimentaire') <=> ($a->sector === 'agroalimentaire'),
@@ -288,6 +289,7 @@ Méthode :
 - Cherche sur le web : presse locale et spécialisée (LSA, Les Échos, La Provence…), communiqués, salons, prix, référencements en GMS, offres d'emploi (croissance ou difficultés de recrutement), avis clients, présence en magasin.
 - Ne cherche rien sur la vie privée du dirigeant : seulement ce qui est public et lié à l'entreprise.
 - Chaque élément cite sa source (URL ou « comptes publiés », « fourchette du secteur »…). N'invente aucun chiffre.
+- Les identifiants d'annonces BODACC (par exemple A202602273110 dans une URL) sont des numéros d'annonce, pas des dates : la date d'une publication est son champ « date ».
 - Donne toujours une fourchette (bas < haut), jamais un chiffre unique. Sans meilleur élément, reprends la fourchette du secteur. Sans CA ni élément, fourchette null.
 
 Format :
