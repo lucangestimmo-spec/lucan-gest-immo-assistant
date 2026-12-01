@@ -1,0 +1,185 @@
+<?php
+
+/*
+| Agent Veille Rachat d'entreprise (docs/briefs/brief-agent-veille-rachat-entreprise.md).
+| Tous les critères sont ici : les modifier ne demande aucun changement de code.
+| Montants en euros, taux en pourcentage.
+*/
+
+return [
+
+    /* ---------- Rentabilité et financement (étapes 1 et 4 bis) ---------- */
+
+    // Éliminatoire quand l'EBE est connu. Inconnu : fouille si l'entreprise est assez grosse (voir « fouille »).
+    'ebe_min' => 200_000,
+
+    'apport' => ['min' => 800_000, 'max' => 1_100_000],
+
+    // Calcul indicatif, à valider avec le banquier et l'expert-comptable.
+    'financement' => [
+        'duree_annees' => 7,
+        'taux' => 4.5,
+        'taux_is' => 25,
+        // Part de l'EBE après IS consacrée à l'annuité ; le reste paie le dirigeant, les investissements et les imprévus.
+        'part_annuite' => 60,
+        'multiple_ebe_max' => 3.5,
+        // « limite » jusqu'à apport max + 15 %, « non » au-delà.
+        'marge_limite' => 15,
+    ],
+
+    /* ---------- Zone ---------- */
+
+    'zones' => [
+        'prioritaires' => ['84', '13', '30'],
+        'secondaires' => ['04', '26', '34'],
+    ],
+
+    // Secteurs dont une cible hors zone est gardée (note réduite) : une marque se reprend de loin.
+    'secteurs_hors_zone' => ['agroalimentaire', 'loisirs'],
+
+    /* ---------- Secteurs (codes NAF) ---------- */
+
+    'secteurs' => [
+        'agroalimentaire' => [
+            'libelle' => 'Agroalimentaire',
+            'detail' => 'produits provençaux et méditerranéens (tapenades, olives, huiles, tartinables, apéritif), pâtes alimentaires, épicerie fine, bio, conserverie, biscuiterie, boissons ; marques vendues en GMS et épiceries fines',
+            'naf' => [
+                '10.39A', '10.39B', '10.41A', '10.41B', '10.71C', '10.71D', '10.72Z', '10.73Z',
+                '10.82Z', '10.84Z', '10.85Z', '10.86Z', '10.89Z', '11.07A', '11.07B',
+                '46.33Z', '46.37Z', '46.38B',
+            ],
+        ],
+        'loisirs' => [
+            'libelle' => 'Marques de loisirs',
+            'detail' => 'marques de produits de loisirs (jeux, plein air, sport, hobby…), intérêt éventuel',
+            // Proposition à valider : sport, jeux et jouets, cycles, bateaux de plaisance, gros de biens domestiques.
+            'naf' => ['32.30Z', '32.40Z', '30.92Z', '30.12Z', '46.49Z'],
+        ],
+        // Tout autre code NAF non exclu : 3D, vérifications réglementaires, B2B à contrats récurrents…
+        'autre' => [
+            'libelle' => 'Autres secteurs',
+            'detail' => 'tout autre secteur rentable et améliorable par l\'IA (ex. 3D, vérifications réglementaires, activités B2B à contrats récurrents)',
+            'naf' => [],
+        ],
+    ],
+
+    // Jamais retenus (écartés sans IA, gardés en base) : restauration.
+    'naf_exclus' => ['56.10A', '56.10B', '56.10C', '56.21Z', '56.29A', '56.29B', '56.30Z'],
+
+    /* ---------- Murs ---------- */
+
+    // Non requis : seulement un bonus si la société possède ou peut vendre ses murs.
+    'murs_requis' => false,
+
+    /* ---------- Fouille approfondie (étape 3 bis) ---------- */
+
+    'fouille' => [
+        'ca_min' => 2_000_000,
+        // Si le CA est inconnu.
+        'effectif_min' => 10,
+        'max_usd' => 0.50,
+        'max_par_mois' => 30,
+    ],
+
+    /* ---------- Potentiel de modernisation par l'IA (score 0 à 10) ---------- */
+
+    'potentiel_ia' => [
+        'indices' => [
+            'site internet absent, ancien ou sans vente en ligne ; pas de présence sur les marketplaces',
+            'réseaux sociaux absents ou abandonnés',
+            'dirigeant âgé, entreprise ancienne, peu de recrutements sur des postes numériques ou marketing',
+            'processus visiblement manuels (commandes par téléphone ou fax, catalogue PDF, pas d\'espace pro)',
+            'marque connue localement mais peu diffusée au-delà',
+        ],
+        'pistes' => ['e-commerce', 'marketplaces', 'prospection GMS automatisée', 'prévision des ventes', 'service client', 'marketing'],
+        'nombre_pistes' => 3,
+    ],
+
+    /* ---------- Notation sur 100 (étape 4) ---------- */
+
+    // Poids en points, total 100.
+    'poids' => [
+        'rentabilite_financement' => 35,
+        'secteur' => 20,
+        'potentiel_ia' => 20,
+        'qualite' => 15,
+        'zone' => 5,
+        'murs_synergies' => 5,
+    ],
+
+    // Part des points de chaque critère selon la valeur (1 = tous les points).
+    'coef_secteur' => ['agroalimentaire' => 1.0, 'loisirs' => 0.6, 'autre' => 0.4],
+    'coef_zone' => ['prioritaire' => 1.0, 'secondaire' => 0.6, 'hors_zone' => 0.3],
+
+    // Un EBE issu d'une fouille compte moins qu'un EBE publié.
+    'coef_ebe' => ['comptes_publies' => 1.0, 'annonce' => 0.9, 'fouille' => 0.7],
+
+    /* ---------- Alertes et résumés (étape 6) ---------- */
+
+    'alertes' => [
+        // Entreprise en difficulté avec date limite d'offre : alerte immédiate à partir de ce score.
+        'score_min_difficulte' => 70,
+        'top_resume' => 5,
+    ],
+
+    /* ---------- Hors marché (étape 8) ---------- */
+
+    'hors_marche' => [
+        'age_dirigeant_min' => 62,
+        'top' => 20,
+        // Une cible approchée n'est pas reproposée avant ce délai.
+        'delai_reproposition_mois' => 12,
+    ],
+
+    /* ---------- Budget IA ---------- */
+
+    // Plafond mensuel, fouilles comprises : pause et message Telegram avant dépassement.
+    'max_usd_par_mois' => 15,
+
+    /* ---------- Liste de surveillance ---------- */
+
+    // Alerte immédiate à toute publication BODACC, annonce de cession ou changement de dirigeant.
+    // SIREN validés par Guillaume le 01/12/2026. Les ajouts par /surveiller vont en base.
+    'surveillance' => [
+        '842463663' => 'Apéro Team (ex-Lucan Pro, marque Olive et Marius)',
+        '321630782' => 'Biovence (holding d\'Apéro Team, pâtes)',
+        '448199877' => 'Ateliers Bio de Provence',
+        '833908130' => 'La Compagnie Bio de Provence (Le Potager Bio)',
+        '620200634' => 'KROMA SA (KROMA Sérigraphie)',
+
+        // Tapenade et produits apéritifs provençaux, France entière.
+        '499664464' => 'Le Comptoir de Mathilde',
+        '801423096' => 'Conserveries Provençales Cabanon',
+        '062805585' => 'CEPASCO (condiments)',
+        '352826408' => 'Tropic Apéro',
+        '321774648' => 'Les Mets de Provence',
+        '315270637' => 'Ets Jean Martin',
+        '502734668' => 'Maison Bremond 1830',
+        '319689329' => 'Confit de Provence',
+        '393342993' => 'Meditea',
+        '377220124' => 'Olives Arnaud',
+        '914922620' => 'La Cuisine Provençale',
+        '316203942' => 'Le Coq Noir',
+        '378852438' => 'Conserverie Raynaud',
+        '347612160' => 'Provence Olives',
+        '411039373' => 'Les Délices de l\'Olivier',
+        '610100943' => 'Ets Brunel, confiserie d\'olives',
+        '006450043' => 'SOFALIP',
+        '612680272' => 'Comolive',
+        '342790771' => 'Terre & Mer Production',
+        '382895274' => 'Terra Provence',
+        '531736627' => 'SN Conserveries Provençales',
+        '442762647' => 'Quai Sud',
+        '834688095' => 'Foricher – Pays de Provence',
+        // Les Délices du Luberon : société exploitant la marque à retrouver (étape 2).
+    ],
+
+    // Surveillées et aussi traitées comme cibles (fiche, note, ligne dans le Sheet).
+    'surveillance_cibles' => ['448199877', '502734668', '612680272', '342790771', '382895274'],
+
+    // Mention affichée avec chaque publication ou alerte sur ces sociétés.
+    'surveillance_notes' => [
+        '801423096' => 'à surveiller de près (pertes, dirigeant âgé)',
+        '315270637' => 'à surveiller de près (pertes, dirigeant âgé)',
+    ],
+];
