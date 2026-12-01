@@ -6,10 +6,12 @@ use App\Models\AcquisitionTarget;
 use App\Models\AgentRun;
 use App\Services\Rachats\Budget;
 use App\Services\Rachats\Enricher;
+use App\Services\Rachats\Sources\Inpi;
 use App\Services\Rachats\Triage;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Tests\TestCase;
 
@@ -101,6 +103,26 @@ class RachatsEnricherTest extends TestCase
             $target->refresh()->details['dette_nette']);
     }
 
+    public function test_inpi_account_without_api_access_cuts_inpi_until_tomorrow_with_a_single_log_line(): void
+    {
+        config(['veille_entreprises.inpi.username' => 'guillaume@example.fr', 'veille_entreprises.inpi.password' => 'secret']);
+        $this->fakeSources(inpiLogin: Http::response(['code' => '403', 'errorCode' => 'connection_type_not_allowed', 'message' => 'Accès impossible pour API'], 403));
+        Log::spy();
+        $first = $this->target();
+        $second = $this->target('222222222');
+
+        app(Enricher::class)->run();
+
+        $this->assertSame(['ratios', 'ratios'], [$first->refresh()->details['dette_nette']['source'], $second->refresh()->details['dette_nette']['source']]);
+        $this->assertCount(1, Http::recorded(fn (Request $request) => str_contains($request->url(), 'inpi.fr')));
+        Log::shouldHaveReceived('warning')->once();
+        Log::shouldNotHaveReceived('error');
+        $this->assertFalse(app(Inpi::class)->enabled());
+
+        $this->travelTo(now()->addDay()->startOfDay()->addMinute());
+        $this->assertTrue(app(Inpi::class)->enabled(), 'Réessayé le lendemain');
+    }
+
     public function test_net_debt_is_unknown_when_the_income_statement_is_confidential(): void
     {
         $this->accounts = [$this->exercise('2025-12-31', 0, 0, 'Partiellement confidentiel (RAPCAC)')];
@@ -178,7 +200,7 @@ class RachatsEnricherTest extends TestCase
         ]);
     }
 
-    private function fakeSources(array $inpiCells = []): void
+    private function fakeSources(array $inpiCells = [], mixed $inpiLogin = null): void
     {
         Http::preventStrayRequests();
         Http::fake([
@@ -200,7 +222,7 @@ class RachatsEnricherTest extends TestCase
                 ['id' => 'B3', 'dateparution' => '2023-07-10', 'familleavis' => 'dpc', 'familleavis_lib' => 'Dépôts des comptes', 'registre' => ['111111111'],
                     'depot' => json_encode(['dateCloture' => '2022-12-31'])],
             ]),
-            'registre-national-entreprises.inpi.fr/api/sso/login' => Http::response(['token' => 'jeton-inpi']),
+            'registre-national-entreprises.inpi.fr/api/sso/login' => $inpiLogin ?? Http::response(['token' => 'jeton-inpi']),
             'registre-national-entreprises.inpi.fr/api/companies/*' => Http::response(['bilans' => [], 'bilansSaisis' => [
                 ['confidentiality' => 'Public', 'deleted' => false, 'bilanSaisi' => ['bilan' => [
                     'identite' => ['dateClotureExercice' => '2025-12-31 '],

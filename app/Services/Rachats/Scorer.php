@@ -26,7 +26,7 @@ class Scorer
     {
         $query = $ids !== []
             ? AcquisitionTarget::whereIn('id', $ids)
-            : AcquisitionTarget::where('status', 'nouveau')->whereNotNull('triaged_at')
+            : AcquisitionTarget::forSale()->where('status', 'nouveau')->whereNotNull('triaged_at')
                 ->where(fn ($q) => $q->whereNull('scored_at')->orWhereColumn('dug_at', '>', 'scored_at'));
         $report = ['notees' => [], 'ecartees' => [], 'erreurs' => []];
 

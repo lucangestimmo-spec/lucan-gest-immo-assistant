@@ -15,7 +15,7 @@ class FinancingTest extends TestCase
     {
         return new Financing([
             'duree_annees' => 7, 'taux' => 4.5, 'taux_is' => 25, 'part_annuite' => 60,
-            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
+            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'surendettement_mention_min' => 50_000, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
         ]);
     }
 
@@ -41,7 +41,7 @@ class FinancingTest extends TestCase
     {
         $longLoan = new Financing([
             'duree_annees' => 10, 'taux' => 0, 'taux_is' => 25, 'part_annuite' => 60,
-            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
+            'multiple_ebe_max' => 3.5, 'marge_limite' => 15, 'surendettement_mention_min' => 50_000, 'apport_min' => 800_000, 'apport_max' => 1_100_000,
         ]);
 
         // 10 ans sans intérêts : 10 × 90 000 = 900 000 remboursables, plafonné à 3,5 × 200 000 = 700 000.
@@ -84,6 +84,9 @@ class FinancingTest extends TestCase
         $this->assertEqualsWithDelta(486_280, $result['apport_necessaire'], 50);
         $this->assertEqualsWithDelta(386_280, $result['surendettement'], 50);
         $this->assertSame('surendettée : dont 386 k€ d\'apport pour réduire la dette existante', $result['surendettement_mention']);
+        $slight = $this->financing()->compute(420_000, 100_000, 0, 1_163_720);
+        $this->assertEqualsWithDelta(50_000, $slight['surendettement'], 50);
+        $this->assertNull($slight['surendettement_mention'], 'Pas de mention jusqu\'à 50 k€ (réglable)');
         $this->assertSame([0, 0], [$result['dette_possible'], $this->financing()->compute(420_000, null, 0, 3_000_000)['prix_max_estime']], 'Jamais négatifs');
     }
 

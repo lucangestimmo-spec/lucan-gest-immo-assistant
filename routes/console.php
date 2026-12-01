@@ -174,7 +174,7 @@ Artisan::command('rachats:enrichir {--cible=* : numéros de cibles à refaire (t
     $this->line('  dépense IA du mois : '.number_format($spent, 2, ',', ' ').' $ sur '.config('veille_entreprises.max_usd_par_mois').' $');
 })->purpose('Veille Rachat : comptes publiés, dette nette et procédures passées des nouvelles cibles');
 
-Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes les cibles éligibles par défaut)} {--limite= : nombre maximum de fouilles automatiques} {--simulation : rapport seul, rien n\'est enregistré}', function (Digger $digger) {
+Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN, même d\'une société qui n\'est pas à vendre (toutes les cibles éligibles par défaut)} {--limite= : nombre maximum de fouilles automatiques} {--simulation : rapport seul, rien n\'est enregistré}', function (Digger $digger, Collector $collector, Enricher $enricher) {
     $simulation = (bool) $this->option('simulation');
     if ($simulation) {
         DB::beginTransaction();
@@ -187,6 +187,10 @@ Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes 
             $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
             foreach ($wanted as $key) {
                 $target = AcquisitionTarget::where(strlen($key) === 9 ? 'siren' : 'id', $key)->first();
+                // Fouille à la demande d'une société inconnue : enregistrée (type « demande »), enrichie, puis fouillée.
+                if (! $target && preg_match('/^\d{9}$/', $key) && ($target = $collector->targetOnDemand($key))) {
+                    $enricher->enrich($target);
+                }
                 if (! $target) {
                     $report['erreurs'][] = "{$key} : cible introuvable";
 

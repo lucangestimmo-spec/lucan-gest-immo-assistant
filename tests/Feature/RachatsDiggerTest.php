@@ -116,6 +116,20 @@ class RachatsDiggerTest extends TestCase
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'anthropic'));
     }
 
+    public function test_on_demand_dig_of_a_company_that_is_not_for_sale_records_it_without_automatic_analysis(): void
+    {
+        $this->accounts = [$this->exercise('2024-12-31', 3100000, 410000, 'Public')];
+        $this->fakeSources();
+        Http::fake(['bodacc-datadila.opendatasoft.com/*' => Http::response([])]);
+
+        $this->artisan('rachats:fouiller', ['cible' => ['111111111']])->assertSuccessful();
+
+        $target = AcquisitionTarget::where('siren', '111111111')->sole();
+        $this->assertSame(['demande', 410000, 'comptes_publies'], [$target->type, $target->ebe, $target->ebe_source]);
+        $this->assertNotNull($target->dug_at);
+        $this->assertSame([], app(Digger::class)->digEligible()['fouillees'], 'Jamais refouillée ni analysée d\'office');
+    }
+
     public function test_monthly_dig_limit_and_budget_refuse_without_any_call(): void
     {
         $this->fakeSources();

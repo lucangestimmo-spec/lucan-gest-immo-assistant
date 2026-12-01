@@ -30,7 +30,6 @@ class RachatsCollectorTest extends TestCase
         $this->travelTo(now()->setDate(2026, 12, 1)->setTime(6, 30));
         config([
             'veille_entreprises.surveillance' => ['842463663' => 'Apéro Team', '448199877' => 'Ateliers Bio de Provence'],
-            'veille_entreprises.surveillance_cibles' => ['448199877'],
             'mailboxes.boxes' => [],
         ]);
         $this->companies = [
@@ -145,12 +144,18 @@ class RachatsCollectorTest extends TestCase
         $this->assertNull(Setting::get('rachats.bodacc.depuis'), 'Le prochain passage repart de la même date');
     }
 
-    public function test_watchlist_records_every_publication_and_creates_watched_targets(): void
+    public function test_watchlist_only_records_and_alerts_and_a_procedure_alone_turns_a_watched_company_into_a_target(): void
     {
         Sleep::fake();
+        Log::spy();
+        $managementChange = $this->notice('W3', '448199877', null, 'pm', 'modification', 'Modifications diverses') + [
+            'modificationsgenerales' => json_encode(['descriptif' => 'Modification survenue sur l\'administration.']),
+        ];
+        $managementChange['listepersonnes'] = json_encode(['personne' => ['typePersonne' => 'pm', 'denomination' => 'ATELIERS BIO DE PROVENCE', 'administration' => 'Président : JEAN DURAND']]);
         $this->fakeSources(watched: [
             $this->notice('W1', '842463663', null, 'pm', 'vente', 'Ventes et cessions'),
             $this->notice('W2', '842463663', "Jugement d'ouverture d'une procédure de redressement judiciaire"),
+            $managementChange,
         ]);
 
         $report = app(Collector::class)->run(['surveillance']);
@@ -158,10 +163,12 @@ class RachatsCollectorTest extends TestCase
         $this->assertSame([
             'Apéro Team (842463663) : Ventes et cessions',
             "Apéro Team (842463663) : Procédures collectives, Jugement d'ouverture d'une procédure de redressement judiciaire",
+            'Ateliers Bio de Provence (448199877) : Modifications diverses',
         ], $report['surveillance']['publications']);
-        $this->assertSame(2, AcquisitionSignal::where('watched', true)->count());
-        $this->assertSame('hors_marche', AcquisitionTarget::where('siren', '448199877')->value('type'), 'Surveillée et cible');
-        $this->assertSame('difficulte', AcquisitionTarget::where('siren', '842463663')->value('type'), 'Procédure qui répond aux critères : cible');
+        $this->assertSame(3, AcquisitionSignal::where('watched', true)->count());
+        $this->assertSame(['842463663' => 'difficulte'], AcquisitionTarget::pluck('type', 'siren')->all(), 'Seule la procédure fait une cible');
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => $message === 'Veille Rachat : changement de direction chez Ateliers Bio de Provence (448199877), société surveillée'
+            && $context['direction'] === 'Président : JEAN DURAND');
     }
 
     public function test_aspaj_offers_are_recorded_once_with_their_department(): void

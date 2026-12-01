@@ -12,6 +12,8 @@ return [
 
     // Éliminatoire quand l'EBE est connu. Inconnu : fouille si l'entreprise est assez grosse (voir « fouille »).
     'ebe_min' => 200_000,
+    // Secteur « autre » seulement : dernier EBE connu, même ancien, sous ce seuil → écartée au filtre.
+    'ebe_min_autre' => 100_000,
 
     'apport' => ['min' => 800_000, 'max' => 1_100_000],
 
@@ -25,6 +27,8 @@ return [
         'multiple_ebe_max' => 3.5,
         // « limite » jusqu'à apport max + 15 %, « non » au-delà.
         'marge_limite' => 15,
+        // Mention « surendettée » affichée seulement au-delà de cette part d'apport pour réduire la dette existante.
+        'surendettement_mention_min' => 50_000,
     ],
 
     /* ---------- Zone ---------- */
@@ -200,15 +204,6 @@ return [
         'top_resume' => 5,
     ],
 
-    /* ---------- Hors marché (étape 8) ---------- */
-
-    'hors_marche' => [
-        'age_dirigeant_min' => 62,
-        'top' => 20,
-        // Une cible approchée n'est pas reproposée avant ce délai.
-        'delai_reproposition_mois' => 12,
-    ],
-
     /* ---------- Enrichissement (étape 3) ---------- */
 
     'enrichissement' => [
@@ -286,9 +281,6 @@ return [
         '414687210' => 'Ets Msica (boutique Les Délices du Luberon)',
         '822234787' => 'Msica Holding (Les Délices du Luberon, Meditea)',
     ],
-
-    // Surveillées et aussi traitées comme cibles (fiche, note, ligne dans le Sheet).
-    'surveillance_cibles' => ['448199877', '502734668', '612680272', '342790771', '382895274'],
 
     // Mention affichée avec chaque publication ou alerte sur ces sociétés.
     'surveillance_notes' => [

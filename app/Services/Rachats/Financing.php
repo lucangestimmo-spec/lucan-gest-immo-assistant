@@ -13,7 +13,8 @@ use App\Models\AcquisitionTarget;
  *   apport nécessaire = coût total − dette totale possible (− crédit vendeur)
  *   prix max des titres = apport max + dette totale possible (+ crédit vendeur) − dette nette existante
  *   finançable     = oui jusqu'à l'apport max, limite jusqu'à + marge_limite %, non au-delà.
- * Dette existante au-delà du plafond : « surendettée », la part d'apport qui la réduit est affichée.
+ * Dette existante au-delà du plafond : « surendettée », la part d'apport qui la réduit est affichée
+ * quand elle dépasse surendettement_mention_min.
  * Estimation à valider avec le banquier et l'expert-comptable.
  */
 class Financing
@@ -22,7 +23,7 @@ class Financing
 
     public const SYMBOLIC_PRICE = 'surendettée : reprise possible à l\'euro symbolique si la banque garde la dette existante';
 
-    /** @param  array{duree_annees: int, taux: float, taux_is: float, part_annuite: float, multiple_ebe_max: float, marge_limite: float, apport_min: int, apport_max: int}  $params */
+    /** @param  array{duree_annees: int, taux: float, taux_is: float, part_annuite: float, multiple_ebe_max: float, marge_limite: float, surendettement_mention_min: int, apport_min: int, apport_max: int}  $params */
     public function __construct(private array $params) {}
 
     /** EBE de référence d'une cible : publié, de l'annonce ou ancien ; fourchette basse d'une fouille. */
@@ -93,7 +94,7 @@ class Financing
             'cout_total' => $total,
             'apport_necessaire' => $needed,
             'surendettement' => $excess ?: null,
-            'surendettement_mention' => $excess && $needed !== null
+            'surendettement_mention' => $excess > (int) $this->params['surendettement_mention_min'] && $needed !== null
                 ? 'surendettée : dont '.number_format($excess / 1000, 0, ',', ' ').' k€ d\'apport pour réduire la dette existante'
                 : null,
             'finançable' => match (true) {

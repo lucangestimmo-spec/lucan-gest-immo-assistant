@@ -137,7 +137,9 @@ class Enricher
                     ];
                 }
             } catch (Throwable $e) {
-                report($e);
+                if ($e->getMessage() !== Inpi::CUT_KEY) {
+                    report($e);
+                }
             }
         }
 

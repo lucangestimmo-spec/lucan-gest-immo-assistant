@@ -28,7 +28,7 @@ class Triage
     {
         $query = $ids !== []
             ? AcquisitionTarget::whereIn('id', $ids)
-            : AcquisitionTarget::where('status', 'nouveau')->whereNotNull('enriched_at')->whereNull('triaged_at');
+            : AcquisitionTarget::forSale()->where('status', 'nouveau')->whereNotNull('enriched_at')->whereNull('triaged_at');
         $report = ['gardees' => [], 'ecartees' => [], 'erreurs' => []];
 
         foreach ($query->orderBy('id')->get() as $target) {
@@ -99,8 +99,11 @@ class Triage
     public static function prefilter(AcquisitionTarget $target, ?array $financing): ?string
     {
         $min = (int) config('veille_entreprises.ebe_min');
+        $minOther = (int) config('veille_entreprises.ebe_min_autre');
 
         return match (true) {
+            $target->sector === 'autre' && in_array($target->ebe_source, ['comptes_publies', 'comptes_anciens', 'annonce'], true)
+                && $target->ebe !== null && $target->ebe < $minOther => 'secteur autre : dernier EBE connu sous '.($minOther / 1000).' k€',
             in_array($target->ebe_source, ['comptes_publies', 'annonce'], true) && $target->ebe !== null && $target->ebe < $min => 'EBE connu sous '.($min / 1000).' k€',
             $target->ebe_source === 'fouille' && $target->ebe_high !== null && $target->ebe_high < $min => 'fouille : EBE estimé sous '.($min / 1000).' k€',
             ($financing['finançable'] ?? null) === 'non' && ! $financing['prix_estime'] => 'prix hors capacité de financement',

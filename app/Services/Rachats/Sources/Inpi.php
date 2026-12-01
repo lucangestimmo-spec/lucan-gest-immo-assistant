@@ -4,17 +4,23 @@ namespace App\Services\Rachats\Sources;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 /**
  * Registre national des entreprises (INPI), compte gratuit : liste des comptes annuels déposés
  * (exercice, date de dépôt, confidentialité). Identifiants dans .env (INPI_USERNAME, INPI_PASSWORD),
- * jamais journalisés ; sans eux, enabled() est faux et rien n'est appelé.
+ * jamais journalisés ; sans eux, enabled() est faux et rien n'est appelé. Un compte sans accès API
+ * (refus 403 connection_type_not_allowed) coupe l'INPI jusqu'au lendemain, avec une seule ligne au journal.
  */
 class Inpi
 {
+    public const CUT_KEY = 'rachats:inpi:coupe';
+
     public function enabled(): bool
     {
-        return filled(config('veille_entreprises.inpi.username')) && filled(config('veille_entreprises.inpi.password'));
+        return filled(config('veille_entreprises.inpi.username')) && filled(config('veille_entreprises.inpi.password'))
+            && ! Cache::has(self::CUT_KEY);
     }
 
     /** @return list<array{closing_date: ?string, filed_on: ?string, confidentiality: ?string, type: ?string}> */
@@ -84,6 +90,12 @@ class Inpi
                 'username' => config('veille_entreprises.inpi.username'),
                 'password' => config('veille_entreprises.inpi.password'),
             ]);
+            if ($response->status() === 403 && $response->json('errorCode') === 'connection_type_not_allowed') {
+                Cache::put(self::CUT_KEY, true, now()->addDay()->startOfDay());
+                Log::warning('INPI : le compte n\'a pas l\'accès API (403 connection_type_not_allowed), INPI coupé jusqu\'à demain.');
+
+                throw new RuntimeException(self::CUT_KEY);
+            }
             $response->throw();
 
             return (string) $response->json('token');

@@ -61,7 +61,7 @@ class Digger
     public function digEligible(?int $limit = null): array
     {
         $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
-        $targets = AcquisitionTarget::whereNull('dug_at')->whereNotNull('triaged_at')->where('status', 'nouveau')->get()
+        $targets = AcquisitionTarget::forSale()->whereNull('dug_at')->whereNotNull('triaged_at')->where('status', 'nouveau')->get()
             ->filter(fn ($t) => $this->isEligible($t))
             ->sortBy([
                 fn ($a, $b) => ($b->sector === 'agroalimentaire') <=> ($a->sector === 'agroalimentaire'),
@@ -172,7 +172,9 @@ class Digger
             try {
                 $filed = $this->inpi->filedAccounts($target->siren);
             } catch (Throwable $e) {
-                report($e);
+                if ($e->getMessage() !== Inpi::CUT_KEY) {
+                    report($e);
+                }
                 $filed = [['erreur' => 'INPI injoignable']];
             }
         }

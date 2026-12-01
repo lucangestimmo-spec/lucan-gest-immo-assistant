@@ -100,20 +100,14 @@ class Collector
     }
 
     /**
-     * Toute publication BODACC sur une société surveillée, quelle que soit sa nature.
-     * Les sociétés surveillées qui sont aussi des cibles sont créées si besoin.
+     * Toute publication BODACC sur une société surveillée, quelle que soit sa nature : lecture et alerte
+     * seulement. Elle ne devient une cible analysée que sur une procédure ou une conciliation retenue.
      *
      * @return array<string, mixed>
      */
     public function collectWatchlist(Carbon $since): array
     {
         $report = ['publications' => []];
-
-        foreach ((array) config('veille_entreprises.surveillance_cibles') as $siren) {
-            if (! AcquisitionTarget::where('siren', $siren)->exists() && ($company = $this->companies->company($siren))) {
-                $this->targetForCompany($company, 'hors_marche', 'api_entreprises', null);
-            }
-        }
 
         $sirens = array_map('strval', array_keys((array) config('veille_entreprises.surveillance')));
         foreach ($this->bodacc->publicationsFor($sirens, $since) as $notice) {
@@ -131,6 +125,10 @@ class Collector
             // Alerte immédiate (journal maintenant, Telegram à l'étape 6) : homologation d'une conciliation.
             if ($notice['family'] === 'conciliation' && Bodacc::isRetained($notice)) {
                 Log::warning("Veille Rachat : homologation de conciliation sur {$name} ({$notice['siren']}), société surveillée", ['url' => $notice['url']]);
+            }
+            // Alerte sans analyse : changement de dirigeant ou de président.
+            if (Bodacc::isManagementChange($notice)) {
+                Log::warning("Veille Rachat : changement de direction chez {$name} ({$notice['siren']}), société surveillée", ['direction' => $notice['management'], 'url' => $notice['url']]);
             }
             $report['publications'][] = "{$name} ({$notice['siren']}) : {$notice['family_label']}".($notice['judgment'] ? ", {$notice['judgment']}" : '');
         }
@@ -268,6 +266,17 @@ class Collector
                     && in_array($sector, (array) config('veille_entreprises.taille_min.inconnue_gardee'), true)) => 'trop petite',
             default => null,
         };
+    }
+
+    /**
+     * Fouille à la demande (/fouiller <SIREN>) d'une société qui n'est pas à vendre : enregistrée sans être
+     * analysée d'office (type « demande »).
+     */
+    public function targetOnDemand(string $siren): ?AcquisitionTarget
+    {
+        $company = $this->companies->company($siren);
+
+        return $company ? $this->targetForCompany($company, 'demande', 'demande', null) : null;
     }
 
     private function targetForCompany(array $company, string $type, string $source, ?string $url): AcquisitionTarget

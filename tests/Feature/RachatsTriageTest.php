@@ -58,6 +58,31 @@ class RachatsTriageTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_other_sector_with_last_known_ebe_under_100k_is_discarded_even_when_old_but_not_agrifood(): void
+    {
+        $this->fakeClaude();
+        $pelissier = $this->target(['name' => 'PELISSIER', 'sector' => 'autre', 'naf' => '38.31Z', 'revenue' => 1_453_428, 'ebe' => 81_292, 'ebe_source' => 'comptes_anciens', 'accounts_year' => '2022'], '443712906');
+        $urban = $this->target(['name' => 'URBAN SECURIS SERVICES', 'sector' => 'autre', 'naf' => '80.10Z', 'revenue' => 1_079_336, 'ebe' => 59_614, 'ebe_source' => 'comptes_anciens', 'accounts_year' => '2023'], '828241596');
+        $bakery = $this->target(['name' => 'BOULANGERIE DU COMTAT', 'revenue' => 1_453_428, 'ebe' => 81_292, 'ebe_source' => 'comptes_anciens', 'accounts_year' => '2022'], '222222222');
+
+        app(Triage::class)->run();
+
+        $this->assertSame(['ecarte', 'filtre', 'secteur autre : dernier EBE connu sous 100 k€'], [$pelissier->refresh()->status, $pelissier->details['tri']['par'], $pelissier->details['tri']['raison']]);
+        $this->assertSame(['ecarte', 'secteur autre : dernier EBE connu sous 100 k€'], [$urban->refresh()->status, $urban->details['tri']['raison']]);
+        $this->assertSame('nouveau', $bakery->refresh()->status, 'Agroalimentaire : un EBE ancien reste traité comme inconnu');
+    }
+
+    public function test_company_that_is_not_for_sale_is_never_analysed_automatically(): void
+    {
+        $this->fakeClaude();
+        $onDemand = $this->target(['type' => 'demande', 'source' => 'demande']);
+
+        app(Triage::class)->run();
+
+        $this->assertNull($onDemand->refresh()->triaged_at);
+        Http::assertNothingSent();
+    }
+
     public function test_irrelevant_target_is_discarded_by_the_small_model_and_no_website_is_searched(): void
     {
         $this->answer = ['pertinent' => false, 'secteur' => 'autre', 'raison' => 'Holding sans activité'];

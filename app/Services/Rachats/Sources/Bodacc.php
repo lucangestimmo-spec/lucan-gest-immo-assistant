@@ -31,6 +31,13 @@ class Bodacc
         ));
     }
 
+    /** Modification de la direction (dirigeant, président, gérant, administration). */
+    public static function isManagementChange(array $notice): bool
+    {
+        return $notice['family'] === 'modification'
+            && preg_match('/administration|dirigeant|pr[ée]sident|g[ée]rant|directeur g[ée]n[ée]ral/iu', (string) ($notice['change'] ?? '')) === 1;
+    }
+
     /** Jugement utile : ouverture, conversion, résolution, plan de cession ; ou homologation d'une conciliation. */
     public static function isRetained(array $notice): bool
     {
@@ -81,6 +88,7 @@ class Bodacc
         }
         $judgment = (array) json_decode((string) ($r['jugement'] ?? ''), true);
         $filing = (array) json_decode((string) ($r['depot'] ?? ''), true);
+        $change = (array) json_decode((string) ($r['modificationsgenerales'] ?? ''), true);
         $registers = (array) ($r['registre'] ?? []);
         $siren = collect($registers)->map(fn ($v) => str_replace(' ', '', (string) $v))->first(fn ($v) => preg_match('/^\d{9}$/', $v) === 1);
 
@@ -101,6 +109,9 @@ class Bodacc
             'url' => $r['url_complete'] ?? null,
             // Dépôt des comptes : date de clôture de l'exercice déposé.
             'accounts_closing' => $filing['dateCloture'] ?? null,
+            // Modification : ce qui change, et la direction publiée avec l'annonce.
+            'change' => $change['descriptif'] ?? null,
+            'management' => $person['administration'] ?? null,
         ];
     }
 }
