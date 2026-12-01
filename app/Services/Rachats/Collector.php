@@ -28,6 +28,7 @@ class Collector
         private AspajFeed $aspaj,
         private AlertMails $mails,
         private Classifier $classifier,
+        private Budget $budget,
     ) {}
 
     /**
@@ -49,7 +50,7 @@ class Collector
                     'mails' => $this->collectMails($since),
                 };
                 // Une fiche injoignable sera revue : le prochain passage repart de la même date.
-                if (! isset($report[$source]['ecartees']['fiche injoignable'])) {
+                if (! isset($report[$source]['ecartees']['fiche injoignable']) && ! in_array('budget IA du mois atteint : extraction des annonces suspendue', $report[$source]['erreurs'] ?? [], true)) {
                     Setting::put("rachats.{$source}.depuis", now()->toDateString());
                 }
             } catch (Throwable $e) {
@@ -183,6 +184,12 @@ class Collector
                 continue;
             }
             foreach ($mails as $mail) {
+                // Extraction par l'IA : suspendue quand le budget du mois est atteint, le mail sera relu au passage suivant.
+                if (! $this->budget->allows(0.01)) {
+                    $report['erreurs'][] = 'budget IA du mois atteint : extraction des annonces suspendue';
+
+                    break 2;
+                }
                 $known[] = $mail['message_id'];
                 $report['mails']++;
                 foreach ($this->registerMail($mail) as $line) {

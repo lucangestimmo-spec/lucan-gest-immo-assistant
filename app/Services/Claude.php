@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Agents\Tools\Tool;
 use App\Models\AgentRun;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
@@ -38,7 +39,7 @@ class Claude
                 'anthropic-version' => '2023-06-01',
             ])
                 ->timeout(120)
-                ->retry(2, 3000, fn ($e) => $e instanceof \Illuminate\Http\Client\ConnectionException
+                ->retry(2, 3000, fn ($e) => $e instanceof ConnectionException
                     || in_array(optional($e->response ?? null)->status(), [429, 500, 529], true), throw: false)
                 ->post('https://api.anthropic.com/v1/messages', $body);
 
@@ -108,12 +109,15 @@ class Claude
         return "Je n'ai pas réussi à terminer cette demande, reformule-la ou découpe-la.";
     }
 
-    /** Demande une réponse JSON et la décode. */
-    public function json(string $agent, string $model, string $system, string $prompt, int $maxTokens = 2048): array
+    /**
+     * Demande une réponse JSON et la décode. Des outils serveur (recherche web…) peuvent être fournis :
+     * le JSON est lu dans le texte final.
+     */
+    public function json(string $agent, string $model, string $system, string $prompt, int $maxTokens = 2048, array $toolDefinitions = []): array
     {
         $response = $this->message($agent, $model, $system."\n\nRéponds uniquement avec un objet JSON valide, sans texte autour ni bloc de code.", [
             ['role' => 'user', 'content' => $prompt],
-        ], [], $maxTokens);
+        ], $toolDefinitions, $maxTokens);
 
         $text = $this->text($response['content'] ?? []);
         if (preg_match('/\{.*\}/s', $text, $m)) {

@@ -15,7 +15,7 @@ use Illuminate\Support\Sleep;
 class RechercheEntreprises
 {
     /**
-     * @return array{siren: string, name: string, naf: ?string, department: ?string, postal_code: ?string, city: ?string, headcount_band: ?string, created_on: ?string, revenue: ?int, net_income: ?int, finances_year: ?string, oldest_manager_birth_year: ?int, active: bool}|null
+     * @return array{siren: string, name: string, naf: ?string, department: ?string, postal_code: ?string, city: ?string, headcount_band: ?string, created_on: ?string, revenue: ?int, net_income: ?int, finances_year: ?string, oldest_manager_birth_year: ?int, active: bool, address: ?string, legal_form: ?string, managers: list<array{name: string, birth_year: ?int, role: ?string}>}|null
      */
     public function company(string $siren): ?array
     {
@@ -63,6 +63,14 @@ class RechercheEntreprises
             'net_income' => $year !== null && isset($finances[$year]['resultat_net']) ? (int) $finances[$year]['resultat_net'] : null,
             'finances_year' => $year !== null ? (string) $year : null,
             'oldest_manager_birth_year' => $births ? min($births) : null,
+            'address' => $siege['adresse'] ?? null,
+            'legal_form' => $r['nature_juridique'] ?? null,
+            // Dirigeants tels que publiés au registre (nom, année de naissance, qualité) ; commissaires aux comptes exclus.
+            'managers' => array_values(array_map(fn ($d) => [
+                'name' => trim(($d['prenoms'] ?? '').' '.($d['nom'] ?? $d['denomination'] ?? '')),
+                'birth_year' => isset($d['annee_de_naissance']) ? (int) $d['annee_de_naissance'] : null,
+                'role' => $d['qualite'] ?? null,
+            ], array_filter((array) ($r['dirigeants'] ?? []), fn ($d) => ! str_contains((string) ($d['qualite'] ?? ''), 'ommissaire')))),
             'active' => ($r['etat_administratif'] ?? 'A') === 'A',
         ];
     }

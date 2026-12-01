@@ -7,7 +7,9 @@ use App\Mailbox\MimeParser;
 use App\Mailbox\ReaderMailbox;
 use App\Models\MacSnapshot;
 use App\Services\Brief\MorningBrief;
+use App\Services\Rachats\Budget;
 use App\Services\Rachats\Collector;
+use App\Services\Rachats\Enricher;
 use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
@@ -141,6 +143,30 @@ Artisan::command('rachats:collecter {--source=* : surveillance, bodacc, aspaj, m
         }
     }
 })->purpose('Veille Rachat : lit le BODACC, la liste de surveillance, les offres ASPAJ et les alertes mail');
+
+Artisan::command('rachats:enrichir {--cible=* : numéros de cibles à refaire (toutes les nouvelles par défaut)} {--limite= : nombre maximum de cibles} {--simulation : rapport seul, rien n\'est enregistré}', function (Enricher $enricher, Budget $budget) {
+    $simulation = (bool) $this->option('simulation');
+    if ($simulation) {
+        DB::beginTransaction();
+    }
+    try {
+        $report = $enricher->run(array_map('intval', $this->option('cible')), $this->option('limite') !== null ? (int) $this->option('limite') : null);
+        $spent = $budget->spentThisMonth();
+    } finally {
+        if ($simulation) {
+            DB::rollBack();
+        }
+    }
+
+    $this->info('ENRICHISSEMENT'.($simulation ? ' (simulation)' : ''));
+    foreach ($report as $key => $lines) {
+        $this->line("  {$key} : ".count($lines));
+        foreach ($lines as $line) {
+            $this->line("    - {$line}");
+        }
+    }
+    $this->line('  dépense IA du mois : '.number_format($spent, 2, ',', ' ').' $ sur '.config('veille_entreprises.max_usd_par_mois').' $');
+})->purpose('Veille Rachat : comptes publiés, procédures passées et site internet des nouvelles cibles');
 
 /* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */
 

@@ -149,7 +149,10 @@ return [
     'coef_zone' => ['prioritaire' => 1.0, 'secondaire' => 0.6, 'hors_zone' => 0.3],
 
     // Un EBE issu d'une fouille compte moins qu'un EBE publié.
-    'coef_ebe' => ['comptes_publies' => 1.0, 'annonce' => 0.9, 'fouille' => 0.7],
+    // Comptes de plus de « ebe_age_max_ans » : EBE affiché avec son exercice, mais inconnu pour le filtre
+    // et la fouille, et compté comme un EBE de fouille.
+    'coef_ebe' => ['comptes_publies' => 1.0, 'annonce' => 0.9, 'fouille' => 0.7, 'comptes_anciens' => 0.7],
+    'ebe_age_max_ans' => 3,
 
     /* ---------- Alertes et résumés (étape 6) ---------- */
 
@@ -168,10 +171,41 @@ return [
         'delai_reproposition_mois' => 12,
     ],
 
+    /* ---------- Enrichissement (étape 3) ---------- */
+
+    'enrichissement' => [
+        // Comptes publiés (INPI + BCE, Licence Ouverte) : CA, EBE, résultat, endettement par exercice.
+        'ratios_url' => 'https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/ratios_inpi_bce/records',
+        'exercices' => 3,
+        // Procédures collectives passées : BODACC relu sur ce nombre d'années.
+        'procedures_annees' => 10,
+        // Site officiel trouvé par le grand modèle avec la recherche web ; une seule page d'accueil lue ensuite.
+        'recherches_web_max' => 2,
+        'cout_estime_site_usd' => 0.05,
+        // Pages d'annuaires et de registres : jamais retenues comme site de l'entreprise.
+        'domaines_exclus' => [
+            'societe.com', 'pappers.fr', 'infogreffe.fr', 'verif.com', 'manageo.fr', 'annuaire-entreprises.data.gouv.fr',
+            'bodacc.fr', 'linkedin.com', 'facebook.com', 'instagram.com', 'pagesjaunes.fr', 'kompass.com',
+            'corporama.com', 'societeinfo.com', 'score3.fr', 'lefigaro.fr', 'entreprises.lefigaro.fr', 'b-reputation.com',
+        ],
+    ],
+
     /* ---------- Budget IA ---------- */
 
     // Plafond mensuel, fouilles comprises : pause et message Telegram avant dépassement.
     'max_usd_par_mois' => 15,
+
+    // Tarifs publics en dollars par million de tokens (entrée, sortie), et par recherche web
+    // (platform.claude.com/docs/en/about-claude/pricing, lus le 01/12/2026). Haiku 5.5 : tarif plus
+    // élevé pour un prompt de plus de 100 000 tokens.
+    'prix_modeles' => [
+        'claude-haiku-5-5' => [0.10, 0.50],
+        'claude-sonnet-5-5' => [2.00, 10.00],
+    ],
+    'prix_modeles_long_prompt' => [
+        'claude-haiku-5-5' => ['au_dela' => 100_000, 'prix' => [0.50, 2.50]],
+    ],
+    'prix_recherche_web' => 0.01,
 
     /* ---------- Liste de surveillance ---------- */
 

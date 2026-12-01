@@ -53,7 +53,7 @@ trait MailFixtures
         {
             public function __construct(private $test) {}
 
-            public function json(string $agent, string $model, string $system, string $prompt, int $maxTokens = 2048): array
+            public function json(string $agent, string $model, string $system, string $prompt, int $maxTokens = 2048, array $toolDefinitions = []): array
             {
                 $this->test->claudeCalls++;
 
