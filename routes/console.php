@@ -13,7 +13,9 @@ use App\Services\Rachats\Budget;
 use App\Services\Rachats\Collector;
 use App\Services\Rachats\Digger;
 use App\Services\Rachats\Enricher;
+use App\Services\Rachats\GoogleSheet;
 use App\Services\Rachats\Scorer;
+use App\Services\Rachats\SheetExport;
 use App\Services\Rachats\Triage;
 use App\Services\RelanceService;
 use App\Services\Reports;
@@ -277,6 +279,10 @@ Artisan::command('rachats:veille {--source=* : sources de la collecte (toutes pa
         $this->call('rachats:trier');
         $this->call('rachats:fouiller', array_filter(['--limite' => $this->option('fouilles')]));
         $this->call('rachats:noter');
+        // Rien dans la Google Sheet en simulation.
+        if (! $simulation) {
+            $this->call('rachats:sheet');
+        }
 
         // Relevé fait avant l'annulation : en simulation, le journal des appels IA disparaît aussi.
         $runs = AgentRun::where('id', '>', $firstRun)->get();
@@ -316,3 +322,26 @@ Schedule::command('assistant:synthese-mensuelle')->monthlyOn(1, '08:00')->timezo
 
 // Traite la file d'attente sans superviseur (adapté à CloudPanel).
 Schedule::command('queue:work --stop-when-empty --max-time=55 --tries=3')->everyMinute()->withoutOverlapping();
+
+Artisan::command('rachats:google-autoriser', function (GoogleSheet $sheet) {
+    // Étape 5 : lien à ouvrir une fois, connecté à guillaume.lucan.immo@gmail.com.
+    if (! $sheet->configured()) {
+        $this->error('GOOGLE_SHEETS_CLIENT_ID et GOOGLE_SHEETS_CLIENT_SECRET manquent dans le .env (puis php artisan config:cache).');
+
+        return 1;
+    }
+    $this->line('Ouvrez ce lien (valable 30 minutes) avec le compte '.config('services.google_sheets.account').' :');
+    $this->line($sheet->authorizationUrl());
+})->purpose('Veille Rachat : lien d\'autorisation Google pour la Sheet « Veille entreprises »');
+
+Artisan::command('rachats:sheet', function (SheetExport $export, GoogleSheet $sheet) {
+    // Étape 5 : cibles notées et surveillance vers la Google Sheet (jamais en simulation).
+    if (! $sheet->connected()) {
+        $this->warn('Google Sheet non autorisée : php artisan rachats:google-autoriser. Rien n\'est écrit.');
+
+        return 0;
+    }
+    $report = $export->run();
+    $this->info("Sheet : {$report['ajoutees']} cible(s) ajoutée(s), {$report['mises_a_jour']} mise(s) à jour, {$report['surveillance']} société(s) surveillée(s).");
+    $this->line($report['url']);
+})->purpose('Veille Rachat : met à jour la Google Sheet « Veille entreprises »');

@@ -41,6 +41,14 @@ return [
     | Un jeton de rafraîchissement OAuth par boîte (portée contacts.readonly
     | et contacts.other.readonly), obtenu une fois depuis le compte Gmail concerné.
     */
+    // Veille Rachat (étape 5) : Google Sheet « Veille entreprises », OAuth sur ce compte seulement.
+    'google_sheets' => [
+        'client_id' => env('GOOGLE_SHEETS_CLIENT_ID'),
+        'client_secret' => env('GOOGLE_SHEETS_CLIENT_SECRET'),
+        'account' => env('GOOGLE_SHEETS_ACCOUNT', 'guillaume.lucan.immo@gmail.com'),
+        'title' => 'Veille entreprises',
+    ],
+
     'google_contacts' => [
         'enabled' => (bool) env('GOOGLE_CONTACTS_ENABLED', false),
         'client_id' => env('GOOGLE_CONTACTS_CLIENT_ID'),

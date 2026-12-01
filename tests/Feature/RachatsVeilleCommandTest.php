@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Models\AcquisitionSignal;
 use App\Models\AcquisitionTarget;
 use App\Models\AgentRun;
+use App\Models\Setting;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -23,6 +25,9 @@ class RachatsVeilleCommandTest extends TestCase
     {
         $this->travelTo(now()->setDate(2026, 12, 1)->setTime(6, 30));
         Storage::fake();
+        // Sheet autorisée : en simulation, rien ne doit pourtant y partir (aucun appel Google n'est simulé).
+        config(['services.google_sheets.client_id' => 'client', 'services.google_sheets.client_secret' => 'secret']);
+        Setting::put('rachats.google.refresh_token', Crypt::encryptString('jeton'));
         Http::preventStrayRequests();
         Http::fake([
             'www.aspaj.fr/*' => Http::response('<?xml version="1.0"?><rss version="2.0"><channel>'
