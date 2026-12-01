@@ -174,6 +174,8 @@ class Triage
             $target->ebe_source === 'fouille' ? "EBE estimé : {$target->ebe_low} à {$target->ebe_high} €" : null,
             $listing ? 'Annonce : '.json_encode($listing, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null,
             isset($target->details['titre']) ? "Titre : {$target->details['titre']}" : null,
+            $target->details['depot_comptes']['message'] ?? null,
+            ($target->details['dette_nette']['note'] ?? null) ? 'Dette nette : '.$target->details['dette_nette']['note'] : null,
         ]));
     }
 }

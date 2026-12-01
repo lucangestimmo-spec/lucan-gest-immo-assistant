@@ -80,6 +80,7 @@ class Bodacc
             $person = (array) ($person[0] ?? []);
         }
         $judgment = (array) json_decode((string) ($r['jugement'] ?? ''), true);
+        $filing = (array) json_decode((string) ($r['depot'] ?? ''), true);
         $registers = (array) ($r['registre'] ?? []);
         $siren = collect($registers)->map(fn ($v) => str_replace(' ', '', (string) $v))->first(fn ($v) => preg_match('/^\d{9}$/', $v) === 1);
 
@@ -98,6 +99,8 @@ class Bodacc
             'judgment_date' => $judgment['date'] ?? null,
             'judgment_text' => $judgment['complementJugement'] ?? null,
             'url' => $r['url_complete'] ?? null,
+            // Dépôt des comptes : date de clôture de l'exercice déposé.
+            'accounts_closing' => $filing['dateCloture'] ?? null,
         ];
     }
 }

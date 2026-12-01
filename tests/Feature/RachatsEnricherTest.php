@@ -6,6 +6,7 @@ use App\Models\AcquisitionTarget;
 use App\Models\AgentRun;
 use App\Services\Rachats\Budget;
 use App\Services\Rachats\Enricher;
+use App\Services\Rachats\Triage;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -23,6 +24,9 @@ class RachatsEnricherTest extends TestCase
 
     /** Exercices renvoyés par le jeu ratios_inpi_bce. */
     private array $accounts = [];
+
+    /** Date de publication du dernier dépôt des comptes au BODACC. */
+    private string $lastFiling = '2025-08-18';
 
     protected function setUp(): void
     {
@@ -48,13 +52,37 @@ class RachatsEnricherTest extends TestCase
         $this->assertSame([['date' => '2019-03-04', 'jugement' => 'Jugement arrêtant le plan de sauvegarde', 'url' => 'https://www.bodacc.fr/x']], $target->details['procedures']);
         $this->assertSame(1958, $target->details['entreprise']['oldest_manager_birth_year']);
         // Dettes financières = capacité de remboursement 2,5 × CAF (10 % de 3,2 M€ = 320 000) = 800 000 ; trésorerie inconnue.
-        $this->assertSame(['montant' => 800_000, 'dettes_financieres' => 800_000, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
-            array_diff_key($target->details['dette_nette'], ['note' => 1]));
+        $this->assertSame(['montant' => 800_000, 'dettes_financieres' => 800_000, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios',
+            'note' => 'dette nette surestimée (sans trésorerie)'], $target->details['dette_nette']);
+        $this->assertSame(['dernier_depot' => '2025-08-18', 'exercice' => '2024-12-31', 'retard' => false, 'message' => null], $target->details['depot_comptes']);
         $this->assertStringContainsString('CA 3 200 k€, EBE 420 k€ (comptes_publies 2025) ; dette nette 800 k€ (ratios 2025)', $report['enrichies'][0]);
         $this->assertNull($target->website, 'Le site est cherché au tri, pas ici');
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'anthropic'));
 
         $this->assertSame([], app(Enricher::class)->run()['enrichies'], 'Une cible n\'est enrichie qu\'une fois');
+    }
+
+    public function test_last_accounts_filed_more_than_18_months_ago_are_flagged_as_a_possible_difficulty(): void
+    {
+        $this->lastFiling = '2025-05-29';
+        $this->fakeSources();
+        $target = $this->target();
+
+        app(Enricher::class)->run();
+
+        $filing = $target->refresh()->details['depot_comptes'];
+        $this->assertTrue($filing['retard']);
+        $this->assertSame('comptes non déposés ou déposés en retard : dernier dépôt publié le 2025-05-29, plus de 18 mois (signe possible de difficulté)', $filing['message']);
+        $this->assertStringContainsString($filing['message'], Triage::summary($target), 'Donné au tri et à la fiche');
+    }
+
+    public function test_company_without_any_published_filing_is_late_only_once_older_than_18_months(): void
+    {
+        $old = Enricher::accountsFiling([], ['created_on' => '2019-04-01']);
+        $young = Enricher::accountsFiling([], ['created_on' => '2025-09-01']);
+
+        $this->assertSame([true, 'comptes non déposés : aucun dépôt publié depuis la création (2019-04-01) (signe possible de difficulté)'], [$old['retard'], $old['message']]);
+        $this->assertSame([false, null], [$young['retard'], $young['message']]);
     }
 
     public function test_net_debt_comes_from_the_inpi_balance_sheet_when_the_account_is_configured(): void
@@ -164,10 +192,13 @@ class RachatsEnricherTest extends TestCase
                 ],
             ]]]),
             'data.economie.gouv.fr/*' => fn () => Http::response(['results' => $this->accounts]),
-            'bodacc-datadila.opendatasoft.com/*' => Http::response([
+            'bodacc-datadila.opendatasoft.com/*' => fn () => Http::response([
                 ['id' => 'B1', 'dateparution' => '2019-03-04', 'familleavis' => 'collective', 'familleavis_lib' => 'Procédures collectives', 'registre' => ['111111111'],
                     'jugement' => json_encode(['nature' => 'Jugement arrêtant le plan de sauvegarde']), 'url_complete' => 'https://www.bodacc.fr/x'],
-                ['id' => 'B2', 'dateparution' => '2025-06-01', 'familleavis' => 'dpc', 'familleavis_lib' => 'Dépôts des comptes', 'registre' => ['111111111']],
+                ['id' => 'B2', 'dateparution' => $this->lastFiling, 'familleavis' => 'dpc', 'familleavis_lib' => 'Dépôts des comptes', 'registre' => ['111111111'],
+                    'depot' => json_encode(['dateCloture' => '2024-12-31', 'typeDepot' => 'Comptes annuels et rapports'])],
+                ['id' => 'B3', 'dateparution' => '2023-07-10', 'familleavis' => 'dpc', 'familleavis_lib' => 'Dépôts des comptes', 'registre' => ['111111111'],
+                    'depot' => json_encode(['dateCloture' => '2022-12-31'])],
             ]),
             'registre-national-entreprises.inpi.fr/api/sso/login' => Http::response(['token' => 'jeton-inpi']),
             'registre-national-entreprises.inpi.fr/api/companies/*' => Http::response(['bilans' => [], 'bilansSaisis' => [

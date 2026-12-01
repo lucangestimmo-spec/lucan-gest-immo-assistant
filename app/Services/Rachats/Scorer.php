@@ -173,7 +173,14 @@ PROMPT,
             $breakdown[] = ['critere' => $criterion, 'points' => round($weights[$criterion] * $share, 1), 'max' => (int) $weights[$criterion], 'raison' => $reason];
         }
 
-        return [(int) round(array_sum(array_column($breakdown, 'points'))), $breakdown];
+        $score = (int) round(array_sum(array_column($breakdown, 'points')));
+        $cap = (int) $cfg['plafond_sans_chiffres'];
+        if ($ebe === null && $target->revenue === null && $score > $cap) {
+            $breakdown[] = ['critere' => 'plafond', 'points' => (float) ($cap - $score), 'max' => 0, 'raison' => "note plafonnée à {$cap}/100 : EBE et CA inconnus (barème : {$score})"];
+            $score = $cap;
+        }
+
+        return [$score, $breakdown];
     }
 
     /** Fiche au format du brief (étape 4). */
@@ -205,6 +212,9 @@ PROMPT,
             'prix_estime' => ($financing['prix_estime'] ?? false) ? $financing['prix_retenu'] : null,
             'date_limite_offre' => $listing['date_limite'] ?? null,
             'dette_nette' => $target->details['dette_nette'] ?? null,
+            // Sans bilan INPI : « dette nette surestimée (sans trésorerie) ».
+            'dette_nette_mention' => $target->details['dette_nette']['note'] ?? null,
+            'depot_comptes' => $target->details['depot_comptes']['message'] ?? null,
             'financement' => $financing,
             'potentiel_ia' => $card['potentiel_ia'],
             'pistes_ia' => $card['pistes_ia'],

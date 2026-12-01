@@ -55,7 +55,8 @@ class Enricher
             $company = $this->companies->company($target->siren);
             $accounts = $this->accounts->forSiren($target->siren);
             $since = now()->subYears((int) config('veille_entreprises.enrichissement.procedures_annees'));
-            $procedures = collect($this->bodacc->publicationsFor([$target->siren], $since))
+            $publications = $this->bodacc->publicationsFor([$target->siren], $since);
+            $procedures = collect($publications)
                 ->where('family', 'collective')
                 ->map(fn ($n) => ['date' => $n['published_at'], 'jugement' => $n['judgment'], 'url' => $n['url']])
                 ->values()->all();
@@ -72,6 +73,7 @@ class Enricher
                 'comptes' => $accounts,
                 'procedures' => $procedures,
                 'dette_nette' => $this->netDebt($target->siren, $accounts),
+                'depot_comptes' => self::accountsFiling($publications, $company),
             ], fn ($v) => $v !== null));
         } else {
             $updates += $this->figures([], $listing, null);
@@ -144,12 +146,36 @@ class Enricher
             if ($debt !== null) {
                 return [
                     'montant' => $debt, 'dettes_financieres' => $debt, 'tresorerie' => null, 'annee' => $exercise['year'], 'source' => 'ratios',
-                    'note' => 'dettes financières hors découverts, trésorerie inconnue (non déduite) : dette nette probablement surestimée',
+                    'note' => 'dette nette surestimée (sans trésorerie)',
                 ];
             }
         }
 
         return null;
+    }
+
+    /**
+     * Dernier dépôt des comptes publié au BODACC. En retard quand il date de plus de 18 mois (config), ou
+     * quand aucun dépôt n'est publié pour une société créée depuis plus longtemps : signe possible de difficulté.
+     *
+     * @param  list<array<string, mixed>>  $publications
+     * @return array{dernier_depot: ?string, exercice: ?string, retard: bool, message: ?string}
+     */
+    public static function accountsFiling(array $publications, ?array $company): array
+    {
+        $months = (int) config('veille_entreprises.enrichissement.depot_comptes_retard_mois');
+        $last = collect($publications)->where('family', 'dpc')->sortByDesc('published_at')->first();
+        $reference = $last['published_at'] ?? $company['created_on'] ?? null;
+        $late = $reference !== null && now()->subMonths($months)->gt($reference);
+
+        return [
+            'dernier_depot' => $last['published_at'] ?? null,
+            'exercice' => $last['accounts_closing'] ?? null,
+            'retard' => $late,
+            'message' => ! $late ? null : ($last
+                ? "comptes non déposés ou déposés en retard : dernier dépôt publié le {$last['published_at']}, plus de {$months} mois (signe possible de difficulté)"
+                : "comptes non déposés : aucun dépôt publié depuis la création ({$reference}) (signe possible de difficulté)"),
+        ];
     }
 
     private function line(AcquisitionTarget $target): string
@@ -159,6 +185,7 @@ class Enricher
 
         return "#{$target->id} {$target->name} : CA {$money($target->revenue)}, EBE {$money($target->ebe)} ({$target->ebe_source}"
             .($target->accounts_year ? " {$target->accounts_year}" : '').')'
-            .($debt ? " ; dette nette {$money($debt['montant'])} ({$debt['source']} {$debt['annee']})" : '');
+            .($debt ? " ; dette nette {$money($debt['montant'])} ({$debt['source']} {$debt['annee']})" : '')
+            .(($target->details['depot_comptes']['retard'] ?? false) ? ' ; comptes en retard' : '');
     }
 }

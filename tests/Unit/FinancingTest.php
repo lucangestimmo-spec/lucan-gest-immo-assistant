@@ -59,17 +59,32 @@ class FinancingTest extends TestCase
         $this->assertSame(1_100_000 + $debt + 200_000, $this->financing()->compute(420_000, null, 200_000)['prix_max_estime']);
     }
 
-    public function test_existing_net_debt_is_taken_out_of_the_acquisition_debt(): void
+    public function test_total_cost_includes_the_existing_net_debt_within_the_same_total_debt_ceiling(): void
     {
         $free = $this->financing()->compute(420_000, 2_000_000);
-        $indebted = $this->financing()->compute(420_000, 2_000_000, 0, 500_000);
+        $indebted = $this->financing()->compute(420_000, 1_500_000, 0, 500_000);
         $netCash = $this->financing()->compute(420_000, 2_000_000, 0, -300_000);
 
-        $this->assertEqualsWithDelta(1_113_720 - 500_000, $indebted['dette_possible'], 50);
+        // Dette totale possible ≈ 1 113 720 €, dette existante comprise : 500 k€ de dette pèsent comme 500 k€ de prix.
+        $this->assertSame([2_000_000, 2_000_000], [$free['cout_total'], $indebted['cout_total']]);
+        $this->assertSame($free['apport_necessaire'], $indebted['apport_necessaire']);
         $this->assertSame($free['plafond_dette'], $indebted['plafond_dette']);
+        $this->assertEqualsWithDelta(1_113_720 - 500_000, $indebted['dette_possible'], 50);
         $this->assertSame($free['prix_max_estime'] - 500_000, $indebted['prix_max_estime']);
-        $this->assertSame([$free['dette_possible'], -300_000], [$netCash['dette_possible'], $netCash['dette_existante']], 'Une trésorerie nette n\'augmente pas la dette possible');
-        $this->assertSame(0, $this->financing()->compute(420_000, null, 0, 2_000_000)['dette_possible'], 'Jamais négative');
+        $this->assertSame([1_700_000, $free['plafond_dette']], [$netCash['cout_total'], $netCash['plafond_dette']], 'Une trésorerie nette réduit le coût, pas le plafond');
+        $this->assertNull($indebted['surendettement_mention']);
+    }
+
+    public function test_existing_debt_above_the_ceiling_is_reported_without_changing_the_thresholds(): void
+    {
+        $result = $this->financing()->compute(420_000, 100_000, 0, 1_500_000);
+
+        // Coût 1,6 M€ − plafond ≈ 1 113 720 € = apport ≈ 486 280 €, dont ≈ 386 280 € pour réduire la dette existante.
+        $this->assertSame('oui', $result['finançable']);
+        $this->assertEqualsWithDelta(486_280, $result['apport_necessaire'], 50);
+        $this->assertEqualsWithDelta(386_280, $result['surendettement'], 50);
+        $this->assertSame('surendettée : dont 386 k€ d\'apport pour réduire la dette existante', $result['surendettement_mention']);
+        $this->assertSame([0, 0], [$result['dette_possible'], $this->financing()->compute(420_000, null, 0, 3_000_000)['prix_max_estime']], 'Jamais négatifs');
     }
 
     public function test_unknown_price_gives_only_the_maximum_price_and_negative_ebe_gives_no_debt(): void

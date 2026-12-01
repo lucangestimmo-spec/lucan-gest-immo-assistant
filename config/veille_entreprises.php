@@ -174,6 +174,8 @@ return [
         'part_financement' => ['oui' => 1.0, 'limite' => 0.5, 'non' => 0.0, 'prix_inconnu' => 0.75],
         // Zone inconnue (annonce sans département).
         'zone_inconnue' => 0.5,
+        // Note maximale quand l'EBE et le CA sont tous deux inconnus (coquille sans données).
+        'plafond_sans_chiffres' => 50,
         // Mes décisions récentes (« Étudier », « Pas intéressé ») données en exemples à la fiche.
         'exemples_max' => 10,
         'cout_estime_tri_usd' => 0.005,
@@ -215,6 +217,8 @@ return [
         'exercices' => 3,
         // Procédures collectives passées : BODACC relu sur ce nombre d'années.
         'procedures_annees' => 10,
+        // Dernier dépôt des comptes publié au BODACC plus ancien : « comptes non déposés ou déposés en retard ».
+        'depot_comptes_retard_mois' => 18,
         // Site officiel trouvé par le grand modèle avec la recherche web ; une seule page d'accueil lue ensuite.
         'recherches_web_max' => 2,
         'cout_estime_site_usd' => 0.05,

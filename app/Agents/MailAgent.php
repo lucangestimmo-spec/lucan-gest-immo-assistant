@@ -27,7 +27,7 @@ class MailAgent
             config('assistant.anthropic.model_fast'),
             $this->triageSystem(),
             $this->mailContext($mail, 6000),
-            1200,
+            3000,
         );
 
         $category = (string) ($triage['categorie'] ?? 'autre');
@@ -141,7 +141,7 @@ class MailAgent
         $files = $mail->attachments();
         $prompt = 'DESTINATAIRE : '.($mail->from_name ? "{$mail->from_name} <{$mail->from_email}>" : $mail->from_email)."\n"
             .'BOÎTE D\'ENVOI : '.$mail->boxAddress().' ('.config("mailboxes.boxes.{$mail->box}.role").")\n"
-            ."DATE : ".now()->translatedFormat('l d F Y')."\n"
+            .'DATE : '.now()->translatedFormat('l d F Y')."\n"
             .'OBJET SOUHAITÉ : '.($mail->subject ?: '(à proposer)')."\n"
             .'PIÈCES JOINTES : '.($files->isEmpty()
                 ? 'AUCUNE. N\'écris ni « ci-joint », ni « en pièce jointe », ni « je vous joins ».'
@@ -156,7 +156,7 @@ class MailAgent
         $result = $this->claude->json(
             'mails-nouveau',
             config('assistant.anthropic.model_smart'),
-            "Tu rédiges un nouveau mail au nom de Guillaume Bretillard (SARL Lucan Horizon, marchand de biens), à partir de sa consigne."
+            'Tu rédiges un nouveau mail au nom de Guillaume Bretillard (SARL Lucan Horizon, marchand de biens), à partir de sa consigne.'
             .($style ? "\nSon style d'écriture habituel :\n- ".implode("\n- ", $style) : '')
             ."\n\nRègles :\n"
             ."- Vouvoiement, sauf si la consigne ou l'historique montrent que Guillaume tutoie ce contact.\n"
@@ -266,10 +266,10 @@ PROMPT;
     {
         $to = implode(', ', array_map(fn ($a) => $a['email'], $mail->to ?? []));
 
-        return "BOÎTE : ".config("mailboxes.boxes.{$mail->box}.address")."\n"
+        return 'BOÎTE : '.config("mailboxes.boxes.{$mail->box}.address")."\n"
             ."DE : {$mail->sender()}\n"
             ."À : {$to}\n"
-            ."DATE : ".$mail->received_at?->translatedFormat('l d F Y H:i')."\n"
+            .'DATE : '.$mail->received_at?->translatedFormat('l d F Y H:i')."\n"
             ."OBJET : {$mail->subject}\n\n"
             .mb_substr((string) $mail->body_text, 0, $maxChars);
     }

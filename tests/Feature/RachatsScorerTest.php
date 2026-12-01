@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AcquisitionTarget;
 use App\Models\AgentRun;
 use App\Models\StrategyVersion;
+use App\Services\Rachats\Financing;
 use App\Services\Rachats\Scorer;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -39,26 +40,58 @@ class RachatsScorerTest extends TestCase
         $this->travelTo(now()->setDate(2026, 12, 1)->setTime(7, 0));
     }
 
-    public function test_net_debt_lowers_terre_et_mer_capacity_and_estimated_price(): void
+    public function test_terre_et_mer_total_cost_includes_its_existing_debt_and_shows_the_overindebtedness(): void
     {
         $this->fakeClaude();
-        $withoutDebt = $this->target(['name' => 'TERRE & MER PRODUCTION', 'revenue' => 10_531_967, 'ebe' => 393_369], '342790770');
-        $withDebt = $this->target(['name' => 'TERRE & MER PRODUCTION (MHPP)', 'revenue' => 10_531_967, 'ebe' => 393_369, 'details' => [
-            'dette_nette' => ['montant' => 1_788_997, 'dettes_financieres' => 1_788_997, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
+        $target = $this->target(['name' => 'TERRE & MER PRODUCTION (MHPP)', 'revenue' => 10_531_967, 'ebe' => 393_369, 'details' => [
+            'dette_nette' => ['montant' => 1_788_997, 'dettes_financieres' => 1_788_997, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios', 'note' => 'dette nette surestimée (sans trésorerie)'],
         ]], '342790771');
 
         app(Scorer::class)->run();
 
-        $before = $withoutDebt->refresh()->details['fiche']['financement'];
-        $after = $withDebt->refresh()->details['fiche']['financement'];
-        // Plafond de dette ≈ 1 043 103 € (annuité 177 016 € sur 7 ans à 4,5 %), entièrement pris par 1 788 997 € de dette existante.
-        $this->assertEqualsWithDelta(1_043_103, $after['plafond_dette'], 5);
-        $this->assertSame([1_788_997, 0, 1_100_000], [$after['dette_existante'], $after['dette_possible'], $after['prix_max_estime']]);
-        $this->assertLessThan($before['prix_max_estime'], $after['prix_max_estime']);
-        $this->assertLessThan($before['dette_possible'], $after['dette_possible']);
-        // Prix estimé des titres : 393 369 × 5 − 1 788 997 = 177 848 €.
-        $this->assertSame([1_966_845, 177_848], [$before['prix_retenu'], $after['prix_retenu']]);
-        $this->assertSame('ratios', $withDebt->details['fiche']['dette_nette']['source']);
+        $financing = $target->refresh()->details['fiche']['financement'];
+        // Prix des titres 393 369 × 5 − 1 788 997 = 177 848 € ; coût total 1 966 845 € ; dette totale possible ≈ 1 043 103 €
+        // (annuité 177 016 € sur 7 ans à 4,5 %) ; apport ≈ 923 742 € : « oui », dont ≈ 745 894 € pour réduire la dette existante.
+        $this->assertSame([177_848, 1_966_845, 'oui'], [$financing['prix_retenu'], $financing['cout_total'], $financing['finançable']]);
+        $this->assertEqualsWithDelta(1_043_103, $financing['plafond_dette'], 5);
+        $this->assertEqualsWithDelta(923_742, $financing['apport_necessaire'], 5);
+        $this->assertEqualsWithDelta(745_894, $financing['surendettement'], 5);
+        $this->assertSame('surendettée : dont 746 k€ d\'apport pour réduire la dette existante', $financing['surendettement_mention']);
+        $this->assertNull($financing['prix_titres_mention']);
+        $this->assertSame(['ratios', 'dette nette surestimée (sans trésorerie)'], [$target->details['fiche']['dette_nette']['source'], $target->details['fiche']['dette_nette_mention']]);
+    }
+
+    public function test_maison_bremond_shares_never_go_below_zero_and_are_offered_for_a_symbolic_euro(): void
+    {
+        $this->fakeClaude();
+        $target = $this->target(['name' => 'MAISON BREMOND 1830', 'revenue' => 9_213_375, 'ebe' => 330_090, 'details' => [
+            'dette_nette' => ['montant' => 1_895_787, 'dettes_financieres' => 1_895_787, 'tresorerie' => null, 'annee' => '2025', 'source' => 'ratios'],
+        ]], '502734668');
+
+        app(Scorer::class)->run();
+
+        $financing = $target->refresh()->details['fiche']['financement'];
+        // 330 090 × 5 = 1 650 450 € < 1 895 787 € de dette : titres à 0 ; coût total = la dette ; apport ≈ 1 895 787 − 875 305.
+        $this->assertSame([0, 1_895_787, Financing::SYMBOLIC_PRICE], [$financing['prix_retenu'], $financing['cout_total'], $financing['prix_titres_mention']]);
+        $this->assertEqualsWithDelta(1_020_482, $financing['apport_necessaire'], 5);
+        $this->assertSame('oui', $financing['finançable']);
+        // Prix maximum des titres : 1 100 000 + 875 305 − 1 895 787 ≈ 79 518 €.
+        $this->assertEqualsWithDelta(79_518, $financing['prix_max_estime'], 5);
+    }
+
+    public function test_score_is_capped_at_50_when_both_ebe_and_revenue_are_unknown(): void
+    {
+        $this->fakeClaude();
+        $brioches = $this->target(['name' => 'BRIOCHES ET PAINS', 'revenue' => null, 'ebe' => null, 'ebe_source' => 'inconnu', 'accounts_year' => null]);
+        $revenueKnown = $this->target(['revenue' => 2_500_000, 'ebe' => null, 'ebe_source' => 'inconnu'], '222222222');
+
+        app(Scorer::class)->run();
+
+        // Barème : 18,4 + 20 + 16 + 9 + 5 + 2 = 70,4 → 70, plafonné à 50.
+        $this->assertSame(50, $brioches->refresh()->score);
+        $this->assertSame(['critere' => 'plafond', 'points' => -20, 'max' => 0, 'raison' => 'note plafonnée à 50/100 : EBE et CA inconnus (barème : 70)'],
+            last($brioches->details['fiche']['detail_score']));
+        $this->assertSame(70, $revenueKnown->refresh()->score, 'Un CA connu suffit à lever le plafond');
     }
 
     public function test_ateliers_bio_de_provence_is_scored_not_financeable_on_its_estimated_price_instead_of_being_discarded(): void

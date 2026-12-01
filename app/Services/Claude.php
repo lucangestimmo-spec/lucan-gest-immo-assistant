@@ -14,6 +14,9 @@ use Throwable;
  */
 class Claude
 {
+    /** Dernier appel journalisé, pour y noter une réponse illisible. */
+    private ?AgentRun $lastRun = null;
+
     public function message(string $agent, string $model, string $system, array $messages, array $toolDefinitions = [], int $maxTokens = 2048): array
     {
         $body = [
@@ -27,7 +30,7 @@ class Claude
         }
 
         $start = microtime(true);
-        $run = AgentRun::create([
+        $run = $this->lastRun = AgentRun::create([
             'agent' => $agent,
             'model' => $model,
             'input' => ['messages' => $messages],
@@ -127,7 +130,11 @@ class Claude
             }
         }
 
-        throw new RuntimeException("Réponse JSON illisible de l'agent {$agent}.");
+        // L'appel a réussi mais la réponse est inutilisable (souvent coupée par max_tokens) : visible dans le journal.
+        $error = "Réponse JSON illisible de l'agent {$agent} (arrêt : ".($response['stop_reason'] ?? 'inconnu').').';
+        $this->lastRun?->update(['error' => $error]);
+
+        throw new RuntimeException($error);
     }
 
     public function text(array $content): string
