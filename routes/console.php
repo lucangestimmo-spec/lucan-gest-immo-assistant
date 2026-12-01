@@ -6,6 +6,7 @@ use App\Mailbox\MailFetcher;
 use App\Mailbox\MimeParser;
 use App\Mailbox\ReaderMailbox;
 use App\Models\AcquisitionTarget;
+use App\Models\AgentRun;
 use App\Models\MacSnapshot;
 use App\Services\Brief\MorningBrief;
 use App\Services\Rachats\Budget;
@@ -19,6 +20,7 @@ use App\Services\Telegram;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /* ---------- Commandes ---------- */
@@ -171,7 +173,7 @@ Artisan::command('rachats:enrichir {--cible=* : numéros de cibles à refaire (t
     $this->line('  dépense IA du mois : '.number_format($spent, 2, ',', ' ').' $ sur '.config('veille_entreprises.max_usd_par_mois').' $');
 })->purpose('Veille Rachat : comptes publiés, procédures passées et site internet des nouvelles cibles');
 
-Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes les cibles éligibles par défaut)} {--simulation : rapport seul, rien n\'est enregistré}', function (Digger $digger) {
+Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes les cibles éligibles par défaut)} {--limite= : nombre maximum de fouilles automatiques} {--simulation : rapport seul, rien n\'est enregistré}', function (Digger $digger) {
     $simulation = (bool) $this->option('simulation');
     if ($simulation) {
         DB::beginTransaction();
@@ -179,7 +181,7 @@ Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes 
     try {
         $wanted = $this->argument('cible');
         if ($wanted === []) {
-            $report = $digger->digEligible();
+            $report = $digger->digEligible($this->option('limite') !== null ? (int) $this->option('limite') : null);
         } else {
             $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
             foreach ($wanted as $key) {
@@ -230,21 +232,47 @@ Artisan::command('rachats:noter {cible?* : numéros de cibles à (re)noter (cell
     }
 })->purpose('Veille Rachat : filtre, tri (Haiku), fiche (Sonnet) et note sur 100 des nouvelles cibles');
 
-Artisan::command('rachats:veille {--simulation : rapport seul, rien n\'est enregistré}', function () {
+Artisan::command('rachats:veille {--source=* : sources de la collecte (toutes par défaut)} {--jours= : relire les N derniers jours} {--departement=* : BODACC limité à ces départements} {--fouilles= : nombre maximum de fouilles de ce passage} {--simulation : tout est fait puis annulé ; rapport JSON dans storage/app/rachats}', function (Budget $budget) {
     // Chaîne quotidienne : collecte, enrichissement, fouilles (30 par mois au plus), notation.
-    $simulation = $this->option('simulation') ? ['--simulation' => true] : [];
+    $simulation = (bool) $this->option('simulation');
+    $firstRun = (int) AgentRun::max('id');
+    $startedAt = now();
     if ($simulation) {
         DB::beginTransaction();
     }
     try {
-        foreach (['rachats:collecter', 'rachats:enrichir', 'rachats:fouiller', 'rachats:noter'] as $command) {
-            $this->call($command);
-        }
+        $this->call('rachats:collecter', array_filter([
+            '--source' => $this->option('source') ?: null,
+            '--jours' => $this->option('jours'),
+            '--departement' => $this->option('departement') ?: null,
+        ]));
+        $this->call('rachats:enrichir');
+        $this->call('rachats:fouiller', array_filter(['--limite' => $this->option('fouilles')]));
+        $this->call('rachats:noter');
+
+        // Relevé fait avant l'annulation : en simulation, le journal des appels IA disparaît aussi.
+        $runs = AgentRun::where('id', '>', $firstRun)->get();
+        $report = [
+            'date' => $startedAt->toIso8601String(),
+            'simulation' => $simulation,
+            'cout_usd' => round($runs->sum(fn ($run) => $budget->costOf($run)), 4),
+            'appels_ia' => $runs->countBy('agent')->all(),
+            'cibles' => AcquisitionTarget::where('updated_at', '>=', $startedAt)->orderByDesc('score')->get()
+                ->map(fn ($t) => [
+                    'id' => $t->id, 'nom' => $t->name, 'siren' => $t->siren, 'statut' => $t->status, 'score' => $t->score,
+                    'tri' => $t->details['tri'] ?? null, 'fouille' => isset($t->details['fouille']) ? array_diff_key($t->details['fouille'], ['faits' => 1]) : null,
+                    'site' => $t->website, 'fiche' => $t->details['fiche'] ?? null,
+                ])->all(),
+        ];
     } finally {
         if ($simulation) {
             DB::rollBack();
         }
     }
+
+    $path = 'rachats/veille-'.$startedAt->format('Ymd-His').($simulation ? '-simulation' : '').'.json';
+    Storage::put($path, json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    $this->info('Coût IA de ce passage : '.number_format($report['cout_usd'], 4, ',', ' ').' $ ; rapport : '.Storage::path($path));
 })->purpose('Veille Rachat : collecte, enrichissement, fouille et notation en une passe');
 
 /* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */

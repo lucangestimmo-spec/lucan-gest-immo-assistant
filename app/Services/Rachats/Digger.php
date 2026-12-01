@@ -53,11 +53,11 @@ class Digger
 
     /**
      * Toutes les cibles éligibles pas encore fouillées, dans la limite du mois : l'agroalimentaire d'abord,
-     * puis les CA les plus élevés (CA inconnu en dernier).
+     * puis les CA les plus élevés (CA inconnu en dernier). $limit : nombre maximum de fouilles de ce passage.
      *
      * @return array{fouillees: list<string>, refus: list<string>, erreurs: list<string>}
      */
-    public function digEligible(): array
+    public function digEligible(?int $limit = null): array
     {
         $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
         $targets = AcquisitionTarget::whereNull('dug_at')->whereNotNull('enriched_at')->get()
@@ -65,7 +65,8 @@ class Digger
             ->sortBy([
                 fn ($a, $b) => ($b->sector === 'agroalimentaire') <=> ($a->sector === 'agroalimentaire'),
                 fn ($a, $b) => ($b->revenue ?? -1) <=> ($a->revenue ?? -1),
-            ]);
+            ])
+            ->take($limit ?? PHP_INT_MAX);
 
         foreach ($targets as $target) {
             $result = $this->dig($target);
