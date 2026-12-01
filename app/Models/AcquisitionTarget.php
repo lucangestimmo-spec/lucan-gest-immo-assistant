@@ -13,6 +13,7 @@ class AcquisitionTarget extends Model
     protected $casts = [
         'details' => 'array',
         'enriched_at' => 'datetime',
+        'dug_at' => 'datetime',
     ];
 
     public function signals(): HasMany

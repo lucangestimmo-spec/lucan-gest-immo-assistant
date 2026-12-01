@@ -15,7 +15,7 @@ use Illuminate\Support\Sleep;
 class RechercheEntreprises
 {
     /**
-     * @return array{siren: string, name: string, naf: ?string, department: ?string, postal_code: ?string, city: ?string, headcount_band: ?string, created_on: ?string, revenue: ?int, net_income: ?int, finances_year: ?string, oldest_manager_birth_year: ?int, active: bool, address: ?string, legal_form: ?string, managers: list<array{name: string, birth_year: ?int, role: ?string}>}|null
+     * @return array{siren: string, name: string, naf: ?string, department: ?string, postal_code: ?string, city: ?string, headcount_band: ?string, created_on: ?string, revenue: ?int, net_income: ?int, finances_year: ?string, oldest_manager_birth_year: ?int, active: bool, address: ?string, legal_form: ?string, managers: list<array{name: string, last_name: ?string, first_names: ?string, birth_year: ?int, role: ?string, siren: ?string}>}|null
      */
     public function company(string $siren): ?array
     {
@@ -33,6 +33,27 @@ class RechercheEntreprises
 
             return $result ? self::normalize($result) : null;
         });
+    }
+
+    /**
+     * Autres sociétés actives dirigées par cette personne (même nom, mêmes prénoms, même année de naissance).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function companiesLedBy(string $lastName, string $firstNames, int $birthYear): array
+    {
+        Sleep::usleep(1000 * (int) config('veille_entreprises.sources.recherche_entreprises.pause_ms'));
+        $response = Http::timeout(15)->retry(2, 2000, throw: false)->get(config('veille_entreprises.sources.recherche_entreprises.url').'/search', [
+            'nom_personne' => $lastName,
+            'prenoms_personne' => $firstNames,
+            'date_naissance_personne_min' => "{$birthYear}-01-01",
+            'date_naissance_personne_max' => "{$birthYear}-12-31",
+            'etat_administratif' => 'A',
+            'per_page' => 25,
+        ]);
+        $response->throw();
+
+        return array_map(self::normalize(...), (array) $response->json('results', []));
     }
 
     /** @return array<string, mixed> */
@@ -68,8 +89,12 @@ class RechercheEntreprises
             // Dirigeants tels que publiés au registre (nom, année de naissance, qualité) ; commissaires aux comptes exclus.
             'managers' => array_values(array_map(fn ($d) => [
                 'name' => trim(($d['prenoms'] ?? '').' '.($d['nom'] ?? $d['denomination'] ?? '')),
+                'last_name' => $d['nom'] ?? null,
+                'first_names' => $d['prenoms'] ?? null,
                 'birth_year' => isset($d['annee_de_naissance']) ? (int) $d['annee_de_naissance'] : null,
                 'role' => $d['qualite'] ?? null,
+                // Dirigeant personne morale (holding) : son SIREN.
+                'siren' => $d['siren'] ?? null,
             ], array_filter((array) ($r['dirigeants'] ?? []), fn ($d) => ! str_contains((string) ($d['qualite'] ?? ''), 'ommissaire')))),
             'active' => ($r['etat_administratif'] ?? 'A') === 'A',
         ];

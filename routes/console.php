@@ -5,10 +5,12 @@ use App\Agents\StrategyAgent;
 use App\Mailbox\MailFetcher;
 use App\Mailbox\MimeParser;
 use App\Mailbox\ReaderMailbox;
+use App\Models\AcquisitionTarget;
 use App\Models\MacSnapshot;
 use App\Services\Brief\MorningBrief;
 use App\Services\Rachats\Budget;
 use App\Services\Rachats\Collector;
+use App\Services\Rachats\Digger;
 use App\Services\Rachats\Enricher;
 use App\Services\RelanceService;
 use App\Services\Reports;
@@ -167,6 +169,43 @@ Artisan::command('rachats:enrichir {--cible=* : numéros de cibles à refaire (t
     }
     $this->line('  dépense IA du mois : '.number_format($spent, 2, ',', ' ').' $ sur '.config('veille_entreprises.max_usd_par_mois').' $');
 })->purpose('Veille Rachat : comptes publiés, procédures passées et site internet des nouvelles cibles');
+
+Artisan::command('rachats:fouiller {cible?* : numéro de cible ou SIREN (toutes les cibles éligibles par défaut)} {--simulation : rapport seul, rien n\'est enregistré}', function (Digger $digger) {
+    $simulation = (bool) $this->option('simulation');
+    if ($simulation) {
+        DB::beginTransaction();
+    }
+    try {
+        $wanted = $this->argument('cible');
+        if ($wanted === []) {
+            $report = $digger->digEligible();
+        } else {
+            $report = ['fouillees' => [], 'refus' => [], 'erreurs' => []];
+            foreach ($wanted as $key) {
+                $target = AcquisitionTarget::where(strlen($key) === 9 ? 'siren' : 'id', $key)->first();
+                if (! $target) {
+                    $report['erreurs'][] = "{$key} : cible introuvable";
+
+                    continue;
+                }
+                $result = $digger->dig($target);
+                $report[$result['statut']][] = $result['ligne'];
+            }
+        }
+    } finally {
+        if ($simulation) {
+            DB::rollBack();
+        }
+    }
+
+    $this->info('FOUILLE'.($simulation ? ' (simulation)' : '').' : '.$digger->countThisMonth().' / '.config('veille_entreprises.fouille.max_par_mois').' ce mois-ci');
+    foreach ($report as $key => $lines) {
+        $this->line("  {$key} : ".count($lines));
+        foreach ($lines as $line) {
+            $this->line("    - {$line}");
+        }
+    }
+})->purpose('Veille Rachat : fouille les cibles à gros CA dont l\'EBE est inconnu (fourchette d\'EBE)');
 
 /* ---------- Planification (cron : * * * * * php artisan schedule:run) ---------- */
 

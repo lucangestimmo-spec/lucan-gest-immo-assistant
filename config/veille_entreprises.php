@@ -112,10 +112,26 @@ return [
 
     'fouille' => [
         'ca_min' => 2_000_000,
-        // Si le CA est inconnu.
-        'effectif_min' => 10,
+        // Si le CA est inconnu : tranche d'effectif INSEE (11 = 10 à 19 salariés).
+        'tranche_effectif_min' => '11',
         'max_usd' => 0.50,
+        // Une fouille plus chère est signalée (journal, puis Telegram à l'étape 6).
+        'alerte_cout_usd' => 1.00,
         'max_par_mois' => 30,
+        // Recherche web par le grand modèle : nombre de recherches au plus par fouille.
+        'recherches_web_max' => 4,
+        'exercices' => 10,
+        'societes_liees_max' => 5,
+        // Marge d'EBE habituelle du secteur (EBE / CA, quartiles 25 % et 75 %), par code NAF et tranche de CA.
+        'ratios_secteurs_url' => 'https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/ratios_inpi_bce_sectors/records',
+    ],
+
+    // Registre national des entreprises (INPI), compte gratuit sur data.inpi.fr : liste des comptes déposés.
+    // Sans identifiant, la fouille s'en passe.
+    'inpi' => [
+        'url' => 'https://registre-national-entreprises.inpi.fr/api',
+        'username' => env('INPI_USERNAME'),
+        'password' => env('INPI_PASSWORD'),
     ],
 
     /* ---------- Potentiel de modernisation par l'IA (score 0 à 10) ---------- */
