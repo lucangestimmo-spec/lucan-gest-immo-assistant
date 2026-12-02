@@ -79,6 +79,10 @@ class GoogleSheet
         if ($email !== $expected) {
             throw new RuntimeException("Compte {$email} refusé : connectez-vous avec {$expected}.");
         }
+        // Google laisse décocher chaque droit : sans drive.file, le jeton ne sert à rien.
+        if (! in_array('https://www.googleapis.com/auth/drive.file', explode(' ', (string) $response->json('scope')), true)) {
+            throw new RuntimeException('Accès aux fichiers non accordé : relancez l\'autorisation et cochez la case « fichiers Google Drive ».');
+        }
         if (blank($response->json('refresh_token'))) {
             throw new RuntimeException('Google n\'a pas donné de jeton de rafraîchissement : relancez l\'autorisation.');
         }

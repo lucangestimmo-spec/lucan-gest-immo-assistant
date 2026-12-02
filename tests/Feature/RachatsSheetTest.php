@@ -28,6 +28,9 @@ class RachatsSheetTest extends TestCase
     /** Compte renvoyé par Google dans le jeton d'identité. */
     private string $email = 'guillaume.lucan.immo@gmail.com';
 
+    /** Droits accordés par Google (chaque case peut être décochée sur l'écran de consentement). */
+    private string $grantedScopes = 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -52,6 +55,13 @@ class RachatsSheetTest extends TestCase
         $this->assertNull(Setting::get('rachats.google.refresh_token'));
 
         $this->email = 'guillaume.lucan.immo@gmail.com';
+        $this->grantedScopes = 'openid https://www.googleapis.com/auth/userinfo.email';
+        $url = app(GoogleSheet::class)->authorizationUrl();
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $this->get("/google/sheets/callback?code=abc&state={$query['state']}")->assertForbidden()->assertSee('Accès aux fichiers non accordé');
+        $this->assertNull(Setting::get('rachats.google.refresh_token'));
+
+        $this->grantedScopes = 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file';
         $url = app(GoogleSheet::class)->authorizationUrl();
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
         $this->get("/google/sheets/callback?code=abc&state={$query['state']}")->assertOk()
@@ -157,7 +167,7 @@ class RachatsSheetTest extends TestCase
     {
         Http::preventStrayRequests();
         Http::fake([
-            'oauth2.googleapis.com/token' => fn () => Http::response(['access_token' => 'acces', 'refresh_token' => 'jeton-de-rafraichissement',
+            'oauth2.googleapis.com/token' => fn () => Http::response(['access_token' => 'acces', 'refresh_token' => 'jeton-de-rafraichissement', 'scope' => $this->grantedScopes,
                 'id_token' => 'en-tete.'.rtrim(strtr(base64_encode(json_encode(['email' => $this->email])), '+/', '-_'), '=').'.signature']),
             'sheets.googleapis.com/v4/spreadsheets' => Http::response(['spreadsheetId' => 'feuille-1', 'sheets' => [
                 ['properties' => ['sheetId' => 0, 'title' => 'Veille entreprises']], ['properties' => ['sheetId' => 7, 'title' => 'Surveillance']],
