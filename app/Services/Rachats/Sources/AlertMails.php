@@ -80,7 +80,8 @@ class AlertMails
             config('assistant.anthropic.model_fast'),
             $this->system(),
             "Expéditeur : {$mail['from']}\nObjet : {$mail['subject']}\n\n{$text}",
-            4000,
+            // Une alerte peut contenir une vingtaine d'annonces : 4 000 tokens ne suffisaient pas (02/12).
+            16000,
         );
 
         return array_values(array_filter((array) ($result['annonces'] ?? []), 'is_array'));

@@ -47,7 +47,8 @@ class Bodacc
             default => null,
         };
 
-        return $natures !== null && preg_match((string) $natures, (string) $notice['judgment']) === 1;
+        return $natures !== null && preg_match((string) $natures, (string) $notice['judgment']) === 1
+            && preg_match((string) config('veille_entreprises.sources.bodacc.natures_exclues'), (string) $notice['judgment']) !== 1;
     }
 
     /**

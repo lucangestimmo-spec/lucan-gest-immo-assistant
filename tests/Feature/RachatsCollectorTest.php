@@ -54,6 +54,8 @@ class RachatsCollectorTest extends TestCase
             $this->notice('A5', '555555555', 'Jugement de conversion en liquidation judiciaire'),
             $this->notice('A6', '111111111', "Jugement de clôture pour insuffisance d'actif"),
             $this->notice('A7', '666666666', "Jugement d'ouverture de liquidation judiciaire", 'pp'),
+            // Avis qui cite seulement un jugement passé (02/12 : quatre cibles retenues à tort sur le VPS).
+            $this->notice('A8', '448199877', "Liste des créances nées après le jugement d'ouverture d'une procédure de redressement judiciaire"),
         ]);
 
         $report = app(Collector::class)->run(['bodacc']);

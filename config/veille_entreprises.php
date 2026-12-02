@@ -78,6 +78,8 @@ return [
             // Jugements retenus parmi les procédures collectives : ouverture, conversion, résolution du plan,
             // plan de cession. Les clôtures, dépôts de créances, interdictions de gérer… sont ignorés.
             'natures' => '/ouverture|conversion|r[ée]solution du plan|plan de cession/iu',
+            // Avis qui citent seulement un jugement passé : jamais retenus (« Liste des créances nées après le jugement d'ouverture… »).
+            'natures_exclues' => '/liste des cr[ée]ances|[ée]tat des cr[ée]ances/iu',
             // Procédures de conciliation : seule l'homologation de l'accord est publiée et retenue.
             'natures_conciliation' => '/homologation/iu',
             // Premier passage : nombre de jours relus.
