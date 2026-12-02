@@ -4,6 +4,7 @@ namespace App\Agents;
 
 use App\Agents\Tools\ComposeMail;
 use App\Agents\Tools\CreateTask;
+use App\Agents\Tools\DigCompany;
 use App\Agents\Tools\ListTasks;
 use App\Agents\Tools\SaveAsset;
 use App\Agents\Tools\SaveIdea;
@@ -47,6 +48,7 @@ class Chef
             new SaveAsset,
             new SearchMemory,
             app(ComposeMail::class)->forMessage($message),
+            app(DigCompany::class),
         ];
 
         return collect($tools)->keyBy(fn (Tool $t) => $t->name())->all();

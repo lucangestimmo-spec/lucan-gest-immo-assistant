@@ -30,6 +30,8 @@ class Collector
         private AlertMails $mails,
         private Classifier $classifier,
         private Budget $budget,
+        private Watchlist $watchlist,
+        private Alerts $alerts,
     ) {}
 
     /**
@@ -109,7 +111,7 @@ class Collector
     {
         $report = ['publications' => []];
 
-        $sirens = array_map('strval', array_keys((array) config('veille_entreprises.surveillance')));
+        $sirens = array_map('strval', array_keys($this->watchlist->all()));
         foreach ($this->bodacc->publicationsFor($sirens, $since) as $notice) {
             if ($this->signalExists('bodacc', $notice['id'])) {
                 continue;
@@ -121,8 +123,8 @@ class Collector
                 $target = $this->targetForCompany($company, 'difficulte', 'bodacc', $notice['url']);
             }
             $this->recordBodaccSignal($notice, $target, true);
-            $name = config("veille_entreprises.surveillance.{$notice['siren']}") ?? $notice['name'];
-            // Alerte immédiate (journal maintenant, Telegram à l'étape 6) : homologation d'une conciliation.
+            $name = $this->watchlist->name($notice['siren']) ?? $notice['name'];
+            // Alerte immédiate sur le bot Lucan Rachats, et au journal : homologation d'une conciliation.
             if ($notice['family'] === 'conciliation' && Bodacc::isRetained($notice)) {
                 Log::warning("Veille Rachat : homologation de conciliation sur {$name} ({$notice['siren']}), société surveillée", ['url' => $notice['url']]);
             }
@@ -130,6 +132,7 @@ class Collector
             if (Bodacc::isManagementChange($notice)) {
                 Log::warning("Veille Rachat : changement de direction chez {$name} ({$notice['siren']}), société surveillée", ['direction' => $notice['management'], 'url' => $notice['url']]);
             }
+            $this->alerts->watchedPublication($notice, $target);
             $report['publications'][] = "{$name} ({$notice['siren']}) : {$notice['family_label']}".($notice['judgment'] ? ", {$notice['judgment']}" : '');
         }
 
@@ -350,7 +353,7 @@ class Collector
 
     private function isWatched(?string $siren): bool
     {
-        return $siren !== null && array_key_exists($siren, (array) config('veille_entreprises.surveillance'));
+        return $this->watchlist->has($siren);
     }
 
     private function signalExists(string $source, string $externalId): bool

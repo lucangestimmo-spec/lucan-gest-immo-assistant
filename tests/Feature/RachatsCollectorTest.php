@@ -157,6 +157,9 @@ class RachatsCollectorTest extends TestCase
             $this->notice('W2', '842463663', "Jugement d'ouverture d'une procédure de redressement judiciaire"),
             $managementChange,
         ]);
+        // Étape 6 : chaque publication part aussi sur le bot Lucan Rachats.
+        config(['veille_entreprises.telegram.token' => 'rachats-token', 'veille_entreprises.telegram.allowed_user_ids' => [42]]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => []])]);
 
         $report = app(Collector::class)->run(['surveillance']);
 
@@ -169,6 +172,16 @@ class RachatsCollectorTest extends TestCase
         $this->assertSame(['842463663' => 'difficulte'], AcquisitionTarget::pluck('type', 'siren')->all(), 'Seule la procédure fait une cible');
         Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message, $context) => $message === 'Veille Rachat : changement de direction chez Ateliers Bio de Provence (448199877), société surveillée'
             && $context['direction'] === 'Président : JEAN DURAND');
+
+        $alerts = Http::recorded(fn (Request $request) => str_ends_with($request->url(), '/botrachats-token/sendMessage'))->map(fn ($pair) => $pair[0]->data())->values();
+        $this->assertSame([
+            '<b>📌 Publication BODACC</b> · Apéro Team (842463663), société surveillée',
+            '<b>🚨 Procédure collective</b> · Apéro Team (842463663), société surveillée',
+            '<b>👤 Changement de direction</b> · Ateliers Bio de Provence (448199877), société surveillée',
+        ], $alerts->map(fn ($m) => strtok($m['text'], "\n"))->all());
+        $this->assertStringContainsString('Cible #1 : analysée au prochain passage de la veille.', $alerts[1]['text']);
+        $this->assertSame('r:1:etudier', $alerts[1]['reply_markup']['inline_keyboard'][0][0]['callback_data']);
+        $this->assertArrayNotHasKey('reply_markup', $alerts[2], 'changement de direction : alerte sans analyse');
     }
 
     public function test_aspaj_offers_are_recorded_once_with_their_department(): void
@@ -225,14 +238,24 @@ class RachatsCollectorTest extends TestCase
     public function test_simulation_reports_without_saving_anything(): void
     {
         Sleep::fake();
-        $this->fakeSources(collective: [$this->notice('A1', '111111111', "Jugement d'ouverture d'une procédure de redressement judiciaire")]);
+        $this->fakeSources(
+            collective: [$this->notice('A1', '111111111', "Jugement d'ouverture d'une procédure de redressement judiciaire")],
+            watched: [$this->notice('W1', '842463663', null, 'pm', 'vente', 'Ventes et cessions')],
+        );
+        config(['veille_entreprises.telegram.token' => 'rachats-token', 'veille_entreprises.telegram.allowed_user_ids' => [42]]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => []])]);
 
-        $this->artisan('rachats:collecter', ['--source' => ['bodacc'], '--simulation' => true])
+        $this->artisan('rachats:collecter', ['--source' => ['surveillance', 'bodacc'], '--simulation' => true])
             ->expectsOutputToContain('CONSERVERIE DU VENTOUX (84), agroalimentaire')
             ->assertSuccessful();
 
         $this->assertSame(0, AcquisitionTarget::count());
         $this->assertSame(0, AcquisitionSignal::count());
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'api.telegram.org'));
+
+        // Le même passage, réel : l'alerte de surveillance part.
+        $this->artisan('rachats:collecter', ['--source' => ['surveillance']])->assertSuccessful();
+        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/botrachats-token/sendMessage') && str_contains($request['text'], 'Apéro Team'));
     }
 
     private function fakeSources(array $collective = [], array $watched = [], array $listings = []): void

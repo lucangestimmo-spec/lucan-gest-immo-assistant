@@ -14,7 +14,7 @@ use Throwable;
  */
 class Scorer
 {
-    public function __construct(private Claude $claude, private Budget $budget) {}
+    public function __construct(private Claude $claude, private Budget $budget, private Alerts $alerts) {}
 
     /**
      * Cibles nouvelles enrichies pas encore notées, ou fouillées depuis leur dernière note.
@@ -68,6 +68,8 @@ class Scorer
             'scored_at' => now(),
             'details' => array_merge((array) $target->details, ['fiche' => $this->sheet($target, $financing, $card, $score, $breakdown)]),
         ]);
+        // Étape 6 : en difficulté, bien notée et avec une date limite d'offre → alerte immédiate.
+        $this->alerts->scored($target);
 
         return "{$label} : {$score}/100";
     }

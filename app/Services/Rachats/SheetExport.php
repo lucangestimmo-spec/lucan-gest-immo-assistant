@@ -3,6 +3,7 @@
 namespace App\Services\Rachats;
 
 use App\Models\AcquisitionTarget;
+use App\Models\Setting;
 use App\Services\Rachats\Sources\Bodacc;
 
 /**
@@ -30,9 +31,12 @@ class SheetExport
 
     public const STATUSES = ['Nouveau', 'À étudier', 'Suivi', 'Écarté', 'Offre déposée'];
 
+    /** Statut en base → libellé de la colonne « Statut ». */
+    public const STATUS_LABELS = ['nouveau' => 'Nouveau', 'a_etudier' => 'À étudier', 'suivi' => 'Suivi', 'ecarte' => 'Écarté', 'offre_deposee' => 'Offre déposée'];
+
     public const WATCH_COLUMNS = ['SIREN', 'Société', 'Note', 'Dernière publication', 'Nature', 'Détail', 'Lien', 'Publications sur 12 mois', 'Mis à jour'];
 
-    public function __construct(private GoogleSheet $sheet, private Bodacc $bodacc) {}
+    public function __construct(private GoogleSheet $sheet, private Bodacc $bodacc, private Watchlist $watchlist) {}
 
     /** @return array{url: string, ajoutees: int, mises_a_jour: int, surveillance: int} */
     public function run(): array
@@ -65,8 +69,8 @@ class SheetExport
                 $writes["'".self::TARGETS."'!A{$rows[$key]}:{$lastColumn}{$rows[$key]}"] = [self::targetRow($target)];
                 $updated++;
             } else {
-                // Nouvelle ligne : statut « Nouveau », puis il appartient à Guillaume.
-                $writes["'".self::TARGETS."'!A{$next}"] = [[...self::targetRow($target), self::STATUSES[0]]];
+                // Nouvelle ligne : statut de la base (« Nouveau » d'ordinaire), puis il appartient à Guillaume.
+                $writes["'".self::TARGETS."'!A{$next}"] = [[...self::targetRow($target), self::STATUS_LABELS[$target->status] ?? self::STATUSES[0]]];
                 $rows[$key] = $next++;
                 $added++;
             }
@@ -90,7 +94,7 @@ class SheetExport
     /** Une ligne par société surveillée, réécrite à chaque passage (BODACC gratuit, 12 derniers mois). */
     private function syncWatchlist(string $id): int
     {
-        $watchlist = (array) config('veille_entreprises.surveillance');
+        $watchlist = $this->watchlist->all();
         $notes = (array) config('veille_entreprises.surveillance_notes');
         $publications = collect($this->bodacc->publicationsFor(array_map('strval', array_keys($watchlist)), now()->subYear()))->groupBy('siren');
         $rows = $this->rowsByKey($id, self::WATCHLIST);
@@ -112,6 +116,25 @@ class SheetExport
         $this->sheet->batchValues($id, $writes);
 
         return count($watchlist);
+    }
+
+    /**
+     * Décision prise sur le bot (Étudier, Suivre, Pas intéressé) : reportée dans la colonne « Statut »
+     * de la ligne de la cible, si elle existe. Les notes de Guillaume ne sont pas touchées.
+     */
+    public function setStatus(AcquisitionTarget $target): bool
+    {
+        if (! $this->sheet->connected() || ! ($id = Setting::get('rachats.google.sheet_id'))) {
+            return false;
+        }
+        $line = $this->rowsByKey($id, self::TARGETS)[(string) $target->id] ?? null;
+        if ($line === null) {
+            return false;
+        }
+        $column = $this->column(count(self::TARGET_COLUMNS) + 1);
+        $this->sheet->batchValues($id, ["'".self::TARGETS."'!{$column}{$line}" => [[self::STATUS_LABELS[$target->status] ?? $target->status]]]);
+
+        return true;
     }
 
     /** @return list<mixed> colonnes de l'agent, dans l'ordre de TARGET_COLUMNS */

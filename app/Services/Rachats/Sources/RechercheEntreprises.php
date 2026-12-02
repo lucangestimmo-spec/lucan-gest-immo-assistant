@@ -36,6 +36,24 @@ class RechercheEntreprises
     }
 
     /**
+     * Recherche par nom (/fouiller, /surveiller) : sociétés actives les plus proches.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function search(string $query, int $limit = 5): array
+    {
+        Sleep::usleep(1000 * (int) config('veille_entreprises.sources.recherche_entreprises.pause_ms'));
+        $response = Http::timeout(15)->retry(2, 2000, throw: false)->get(config('veille_entreprises.sources.recherche_entreprises.url').'/search', [
+            'q' => $query,
+            'etat_administratif' => 'A',
+            'per_page' => $limit,
+        ]);
+        $response->throw();
+
+        return array_map(self::normalize(...), (array) $response->json('results', []));
+    }
+
+    /**
      * Autres sociétés actives dirigées par cette personne (même nom, mêmes prénoms, même année de naissance).
      *
      * @return list<array<string, mixed>>

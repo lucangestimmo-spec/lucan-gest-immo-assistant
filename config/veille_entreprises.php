@@ -198,11 +198,25 @@ return [
 
     /* ---------- Alertes et résumés (étape 6) ---------- */
 
+    // Bot Telegram « Lucan Rachats » : réservé à Guillaume (même identifiant que le bot de l'assistant par défaut).
+    // Le secret du webhook est dérivé de APP_KEY : rien d'autre à mettre dans le .env que le jeton.
+    'telegram' => [
+        'token' => env('RACHATS_BOT_TOKEN'),
+        'allowed_user_ids' => array_values(array_filter(array_map('intval', explode(',', (string) env('RACHATS_ALLOWED_USER_IDS', env('TELEGRAM_OWNER_ID', '')))))),
+    ],
+
     'alertes' => [
         // Entreprise en difficulté avec date limite d'offre : alerte immédiate à partir de ce score.
         'score_min_difficulte' => 70,
+        // Fouille automatique dont la fourchette basse d'EBE atteint ce montant, sur une cible de cette zone.
+        'fouille_ebe_min' => 200_000,
+        'fouille_zone' => 'prioritaire',
         'top_resume' => 5,
     ],
+
+    // Passage quotidien (06:30), résumé quotidien (07:45) et hebdomadaire (lundi 08:00). Désactivé tant que
+    // RACHATS_PLANIFICATION n'est pas à true dans le .env.
+    'planification' => (bool) env('RACHATS_PLANIFICATION', false),
 
     /* ---------- Enrichissement (étape 3) ---------- */
 

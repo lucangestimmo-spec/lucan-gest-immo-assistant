@@ -3,6 +3,7 @@
 namespace App\Services\Rachats;
 
 use App\Models\AgentRun;
+use App\Models\Setting;
 
 /**
  * Dépense IA de la veille Rachat sur le mois en cours (appels dont l'agent commence par « rachats- »),
@@ -10,6 +11,8 @@ use App\Models\AgentRun;
  */
 class Budget
 {
+    public function __construct(private RachatsBot $bot) {}
+
     public function spentThisMonth(): float
     {
         $total = AgentRun::where('agent', 'like', 'rachats-%')
@@ -39,6 +42,19 @@ class Budget
     /** Assez de marge pour une dépense estimée à ce montant. */
     public function allows(float $estimate): bool
     {
-        return $this->spentThisMonth() + $estimate <= (float) config('veille_entreprises.max_usd_par_mois');
+        $spent = $this->spentThisMonth();
+        $max = (float) config('veille_entreprises.max_usd_par_mois');
+        if ($spent + $estimate <= $max) {
+            return true;
+        }
+
+        // Pause avant dépassement : un seul message par mois sur le bot Lucan Rachats.
+        if (Setting::get('rachats.budget.pause') !== now()->format('Y-m')) {
+            Setting::put('rachats.budget.pause', now()->format('Y-m'));
+            $this->bot->send('⏸ <b>Veille Rachat en pause</b> : '.number_format($spent, 2, ',', ' ').' $ dépensés sur '.number_format($max, 2, ',', ' ')
+                .' $ ce mois-ci. Les appels IA (tri, fouilles, fiches) reprendront le 1er du mois ; la collecte gratuite continue.');
+        }
+
+        return false;
     }
 }

@@ -15,9 +15,23 @@ class Telegram
 {
     private const MAX_LENGTH = 4000;
 
+    /** Autre bot (Lucan Rachats) : son jeton et son destinataire, à la place de ceux de l'assistant. */
+    private ?string $token = null;
+
+    private ?int $ownerId = null;
+
+    public function forBot(string $token, int $ownerId): static
+    {
+        $bot = clone $this;
+        $bot->token = $token;
+        $bot->ownerId = $ownerId;
+
+        return $bot;
+    }
+
     public function send(string $html, ?array $buttons = null, ?int $chatId = null): ?array
     {
-        $chatId ??= (int) config('assistant.telegram.owner_id');
+        $chatId ??= $this->ownerId ?? (int) config('assistant.telegram.owner_id');
         $chunks = $this->split($html);
         $last = null;
 
@@ -68,7 +82,7 @@ class Telegram
             throw new RuntimeException('Telegram refuse de fournir ce fichier (getFile). Au-delà de 20 Mo, le bot ne peut pas le télécharger.');
         }
 
-        $token = config('assistant.telegram.token');
+        $token = $this->token ?? config('assistant.telegram.token');
         $response = Http::timeout(120)->get("https://api.telegram.org/file/bot{$token}/{$file['file_path']}");
         if (! $response->successful()) {
             throw new RuntimeException("Téléchargement du fichier Telegram impossible (HTTP {$response->status()}).");
@@ -89,7 +103,7 @@ class Telegram
 
     public function call(string $method, array $payload): mixed
     {
-        $token = config('assistant.telegram.token');
+        $token = $this->token ?? config('assistant.telegram.token');
         $response = Http::timeout(15)->post("https://api.telegram.org/bot{$token}/{$method}", $payload);
 
         if (! $response->successful()) {

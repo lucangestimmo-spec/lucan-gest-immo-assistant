@@ -9,17 +9,20 @@ use App\Models\AcquisitionTarget;
 use App\Models\AgentRun;
 use App\Models\MacSnapshot;
 use App\Services\Brief\MorningBrief;
+use App\Services\Rachats\Alerts;
 use App\Services\Rachats\Budget;
 use App\Services\Rachats\Collector;
 use App\Services\Rachats\Digger;
 use App\Services\Rachats\Enricher;
 use App\Services\Rachats\GoogleSheet;
+use App\Services\Rachats\RachatsBot;
 use App\Services\Rachats\Scorer;
 use App\Services\Rachats\SheetExport;
 use App\Services\Rachats\Triage;
 use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
+use App\Telegram\Rachats\RachatsCommandHandler;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
@@ -323,6 +326,13 @@ Schedule::command('assistant:synthese-mensuelle')->monthlyOn(1, '08:00')->timezo
 // Traite la file d'attente sans superviseur (adapté à CloudPanel).
 Schedule::command('queue:work --stop-when-empty --max-time=55 --tries=3')->everyMinute()->withoutOverlapping();
 
+// Veille Rachat : seulement quand RACHATS_PLANIFICATION=true dans le .env.
+if (config('veille_entreprises.planification')) {
+    Schedule::command('rachats:veille')->dailyAt('06:30')->timezone($tz)->withoutOverlapping(120);
+    Schedule::command('rachats:resume')->dailyAt('07:45')->timezone($tz);
+    Schedule::command('rachats:resume --hebdo')->weeklyOn(1, '08:00')->timezone($tz);
+}
+
 Artisan::command('rachats:google-autoriser', function (GoogleSheet $sheet) {
     // Étape 5 : lien à ouvrir une fois, connecté à guillaume.lucan.immo@gmail.com.
     if (! $sheet->configured()) {
@@ -345,3 +355,26 @@ Artisan::command('rachats:sheet', function (SheetExport $export, GoogleSheet $sh
     $this->info("Sheet : {$report['ajoutees']} cible(s) ajoutée(s), {$report['mises_a_jour']} mise(s) à jour, {$report['surveillance']} société(s) surveillée(s).");
     $this->line($report['url']);
 })->purpose('Veille Rachat : met à jour la Google Sheet « Veille entreprises »');
+
+Artisan::command('rachats:webhook', function (RachatsBot $bot) {
+    // Étape 6 : déclare le webhook du bot Lucan Rachats et son menu de commandes.
+    if (! $bot->configured()) {
+        $this->error('RACHATS_BOT_TOKEN manque dans le .env (puis php artisan config:cache).');
+
+        return 1;
+    }
+    $url = route('rachats.webhook');
+    $result = $bot->call('setWebhook', [
+        'url' => $url, 'secret_token' => $bot->webhookSecret(),
+        'allowed_updates' => ['message', 'callback_query'], 'drop_pending_updates' => true,
+    ]);
+    $bot->call('setMyCommands', ['commands' => collect(RachatsCommandHandler::COMMANDS)->map(fn ($description, $command) => ['command' => $command, 'description' => $description])->values()->all()]);
+    $this->info($result ? "Webhook Lucan Rachats enregistré : {$url}" : 'Échec : vérifie RACHATS_BOT_TOKEN et l\'URL HTTPS.');
+})->purpose('Veille Rachat : déclare le webhook du bot Lucan Rachats auprès de Telegram');
+
+Artisan::command('rachats:resume {--hebdo : annonces de cession de la semaine (sinon procédures collectives depuis hier)}', function (Alerts $alerts) {
+    $result = $this->option('hebdo')
+        ? $alerts->summary('a_vendre', now()->subWeek())
+        : $alerts->summary('difficulte', now()->subDay());
+    $this->info("Résumé envoyé : {$result}.");
+})->purpose('Veille Rachat : résumé quotidien ou hebdomadaire sur le bot Lucan Rachats');

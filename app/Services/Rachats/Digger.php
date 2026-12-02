@@ -30,6 +30,7 @@ class Digger
         private SectorRatios $sectors,
         private Inpi $inpi,
         private Budget $budget,
+        private Alerts $alerts,
     ) {}
 
     /** Gardée par le tri, EBE inconnu (ou trop ancien), et assez grosse : CA au seuil, ou effectif si le CA est inconnu. */
@@ -72,6 +73,9 @@ class Digger
         foreach ($targets as $target) {
             $result = $this->dig($target);
             $report[$result['statut']][] = $result['ligne'];
+            if ($result['statut'] === 'fouillees') {
+                $this->alerts->dug($target->refresh());
+            }
             if ($result['statut'] === 'refus') {
                 break; // limite du mois ou budget : les suivantes attendront
             }
@@ -124,6 +128,7 @@ class Digger
         $cost = round($this->budget->costOf(AgentRun::where('agent', 'rachats-fouille')->latest('id')->firstOrFail()), 4);
         if ($cost > (float) config('veille_entreprises.fouille.alerte_cout_usd')) {
             Log::warning("Veille Rachat : la fouille de {$label} a coûté {$cost} \$", ['cible' => $target->id, 'cout_usd' => $cost]);
+            $this->alerts->digCost($target, $cost);
         }
         $target->update([
             'ebe' => null,
