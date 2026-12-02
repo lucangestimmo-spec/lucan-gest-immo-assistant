@@ -4,10 +4,13 @@ namespace Tests\Feature;
 
 use App\Jobs\DigCompany;
 use App\Models\AcquisitionTarget;
+use App\Models\AgentRun;
 use App\Models\Setting;
 use App\Models\Task;
 use App\Services\Rachats\Alerts;
 use App\Services\Rachats\Budget;
+use App\Services\Rachats\Collector;
+use App\Services\Rachats\Passages;
 use App\Services\Rachats\RachatsBot;
 use App\Services\Rachats\Watchlist;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -18,6 +21,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -162,6 +166,45 @@ class RachatsBotTest extends TestCase
         $this->assertStringEndsWith('+ 1 autre(s) : /rachats', $daily['text']);
         $this->assertCount(5, $daily['reply_markup']['inline_keyboard']);
         $this->assertStringContainsString('<b>95</b> · #7 ANNONCE', $weekly['text']);
+        $this->assertStringEndsWith('<i>Veille passée 0 jours sur 7, 0 erreur(s).</i>', $weekly['text']);
+    }
+
+    public function test_daily_summary_is_not_sent_without_new_target_but_monday_summary_always_carries_the_week_state(): void
+    {
+        $passages = app(Passages::class);
+        foreach ([[6, 0], [5, 2], [3, 0], [3, 1], [1, 0]] as [$daysAgo, $errors]) {
+            $this->travelTo(now()->setDate(2026, 12, 7)->subDays($daysAgo)->setTime(6, 40));
+            $passages->succeeded($errors, 0.2);
+        }
+        $this->travelTo(now()->setDate(2026, 11, 29)->setTime(6, 40));
+        $passages->succeeded(5, 0.2); // il y a 8 jours : hors de la semaine
+        $this->travelTo(now()->setDate(2026, 12, 7)->setTime(8, 0));
+
+        $this->artisan('rachats:resume')->expectsOutputToContain('aucune nouvelle cible, rien envoyé')->assertSuccessful();
+        $this->assertSame([], $this->sent());
+
+        $this->artisan('rachats:resume', ['--hebdo' => true])->assertSuccessful();
+        $this->assertSame("<b>Annonces de cession de la semaine</b>\nAucune nouvelle cible retenue.\n\n<i>Veille passée 4 jours sur 7, 3 erreur(s).</i>", $this->sent()[0]['text']);
+    }
+
+    public function test_a_failed_daily_run_and_a_missing_run_are_announced_at_once(): void
+    {
+        $this->mock(Collector::class)->shouldReceive('run')->andThrow(new RuntimeException('BODACC injoignable'));
+
+        try {
+            $this->artisan('rachats:veille')->run();
+            $this->fail('le passage aurait dû échouer');
+        } catch (RuntimeException $e) {
+            $this->assertSame('BODACC injoignable', $e->getMessage());
+        }
+        $this->assertSame('🛑 <b>La veille Rachat a échoué</b> : BODACC injoignable', $this->sent()[0]['text']);
+
+        // Contrôle de 08:30 : un échec compte comme une trace (déjà signalé) ; le lendemain sans passage, alerte.
+        $this->artisan('rachats:controle')->expectsOutputToContain('Veille passée aujourd\'hui.')->assertSuccessful();
+        $this->travel(1)->days();
+        $this->artisan('rachats:controle')->expectsOutputToContain('alerte envoyée')->assertSuccessful();
+        $this->assertCount(2, $this->sent());
+        $this->assertStringStartsWith("🛑 <b>La veille Rachat n'a pas tourné ce matin</b>", $this->sent()[1]['text']);
     }
 
     public function test_offer_deadline_and_dig_alerts_are_sent_once_and_only_above_their_thresholds(): void
@@ -184,6 +227,23 @@ class RachatsBotTest extends TestCase
         $this->assertStringStartsWith('<b>🔥 Offre de reprise avant le 15/12/2026</b>', $sent[0]['text']);
         $this->assertStringStartsWith("<b>💎 Fouille : EBE estimé d'au moins 250 k€</b>", $sent[1]['text']);
         $this->assertSame("r:{$urgent->id}:etudier", $sent[0]['reply_markup']['inline_keyboard'][0][0]['callback_data']);
+    }
+
+    public function test_budget_warning_at_eighty_percent_is_sent_once_a_month(): void
+    {
+        config(['veille_entreprises.max_usd_par_mois' => 1]);
+        $budget = app(Budget::class);
+        // Haiku au tarif long prompt : 1,5 M de tokens × 0,50 $ = 0,75 $, sous 80 %.
+        AgentRun::create(['agent' => 'rachats-tri', 'model' => 'claude-haiku-5-5', 'input_tokens' => 1_500_000, 'output_tokens' => 0]);
+        $this->assertTrue($budget->allows(0.01));
+        $this->assertSame([], $this->sent());
+
+        AgentRun::create(['agent' => 'rachats-tri', 'model' => 'claude-haiku-5-5', 'input_tokens' => 200_000, 'output_tokens' => 0]);
+        $this->assertTrue($budget->allows(0.01));
+        $this->assertTrue($budget->allows(0.01));
+
+        $this->assertCount(1, $this->sent());
+        $this->assertSame('⚠️ <b>Budget IA de la veille Rachat à 85 %</b> : 0,85 $ dépensés sur 1,00 $ ce mois-ci. Pause automatique à 100 %.', $this->sent()[0]['text']);
     }
 
     public function test_budget_pause_is_announced_once_a_month(): void

@@ -79,25 +79,27 @@ class Alerts
     }
 
     /**
-     * Résumé : les meilleures cibles notées depuis $since, une ligne chacune.
+     * Résumé : les meilleures cibles notées depuis $since, une ligne chacune. Sans ligne d'état
+     * (résumé quotidien), rien ne part s'il n'y a aucune nouvelle cible.
      *
      * @param  string  $type  difficulte (quotidien) ou a_vendre (hebdomadaire)
+     * @param  ?string  $state  ligne d'état ajoutée au résumé, qui part alors toujours
      */
-    public function summary(string $type, Carbon $since): string
+    public function summary(string $type, Carbon $since, ?string $state = null): string
     {
         $targets = AcquisitionTarget::where('type', $type)->whereNotNull('score')->where('status', '!=', 'ecarte')
             ->where('scored_at', '>=', $since)->orderByDesc('score')->get();
         $top = $targets->take((int) config('veille_entreprises.alertes.top_resume'));
         $title = $type === 'difficulte' ? 'Procédures collectives depuis le '.$since->format('d/m') : 'Annonces de cession de la semaine';
-
-        if ($top->isEmpty()) {
-            $this->bot->send("<b>{$title}</b>\nAucune nouvelle cible retenue.");
-
-            return 'vide';
+        if ($top->isEmpty() && $state === null) {
+            return 'aucune nouvelle cible, rien envoyé';
         }
-        $lines = $top->map(fn ($t) => '• '.$this->line($t))->implode("\n");
-        $more = $targets->count() > $top->count() ? "\n+ ".($targets->count() - $top->count()).' autre(s) : /rachats' : '';
-        $this->bot->send("<b>{$title}</b> (top {$top->count()} sur {$targets->count()})\n{$lines}{$more}", RachatsBot::cardButtons($top));
+
+        $body = $top->isEmpty()
+            ? "<b>{$title}</b>\nAucune nouvelle cible retenue."
+            : "<b>{$title}</b> (top {$top->count()} sur {$targets->count()})\n".$top->map(fn ($t) => '• '.$this->line($t))->implode("\n")
+                .($targets->count() > $top->count() ? "\n+ ".($targets->count() - $top->count()).' autre(s) : /rachats' : '');
+        $this->bot->send($body.($state !== null ? "\n\n<i>".Telegram::e($state).'</i>' : ''), $top->isEmpty() ? null : RachatsBot::cardButtons($top));
 
         return "{$top->count()} cible(s)";
     }

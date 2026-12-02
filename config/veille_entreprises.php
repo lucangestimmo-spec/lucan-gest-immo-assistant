@@ -243,6 +243,8 @@ return [
 
     // Plafond mensuel, fouilles comprises : pause et message Telegram avant dépassement.
     'max_usd_par_mois' => 15,
+    // Avertissement sur le bot Lucan Rachats à ce pourcentage du budget (un seul par mois).
+    'budget_avertissement_pct' => 80,
 
     // Tarifs publics en dollars par million de tokens (entrée, sortie), et par recherche web
     // (platform.claude.com/docs/en/about-claude/pricing, lus le 01/12/2026). Haiku 5.5 : tarif plus

@@ -15,6 +15,7 @@ use App\Services\Rachats\Collector;
 use App\Services\Rachats\Digger;
 use App\Services\Rachats\Enricher;
 use App\Services\Rachats\GoogleSheet;
+use App\Services\Rachats\Passages;
 use App\Services\Rachats\RachatsBot;
 use App\Services\Rachats\Scorer;
 use App\Services\Rachats\SheetExport;
@@ -23,8 +24,10 @@ use App\Services\RelanceService;
 use App\Services\Reports;
 use App\Services\Telegram;
 use App\Telegram\Rachats\RachatsCommandHandler;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -264,11 +267,18 @@ Artisan::command('rachats:noter {cible?* : numéros de cibles à (re)noter (cell
     }
 })->purpose('Veille Rachat : fiche (Sonnet) et note sur 100 des cibles gardées par le tri');
 
-Artisan::command('rachats:veille {--source=* : sources de la collecte (toutes par défaut)} {--jours= : relire les N derniers jours} {--departement=* : BODACC limité à ces départements} {--fouilles= : nombre maximum de fouilles de ce passage} {--simulation : tout est fait puis annulé ; rapport JSON dans storage/app/rachats}', function (Budget $budget) {
+Artisan::command('rachats:veille {--source=* : sources de la collecte (toutes par défaut)} {--jours= : relire les N derniers jours} {--departement=* : BODACC limité à ces départements} {--fouilles= : nombre maximum de fouilles de ce passage} {--simulation : tout est fait puis annulé ; rapport JSON dans storage/app/rachats}', function (Budget $budget, Passages $passages) {
     // Chaîne quotidienne : collecte, enrichissement (gratuit), tri et site, fouilles (30 par mois au plus), notation.
     $simulation = (bool) $this->option('simulation');
     $firstRun = (int) AgentRun::max('id');
     $startedAt = now();
+    // Erreurs journalisées pendant le passage (une source en panne, une cible en échec) : ligne d'état du lundi.
+    $errors = 0;
+    Event::listen(MessageLogged::class, function (MessageLogged $log) use (&$errors) {
+        if (in_array($log->level, ['error', 'critical', 'alert', 'emergency'], true)) {
+            $errors++;
+        }
+    });
     if ($simulation) {
         DB::beginTransaction();
     }
@@ -301,10 +311,20 @@ Artisan::command('rachats:veille {--source=* : sources de la collecte (toutes pa
                     'site' => $t->website, 'fiche' => $t->details['fiche'] ?? null,
                 ])->all(),
         ];
+    } catch (Throwable $e) {
+        // Échec du passage réel : alerte immédiate sur le bot Lucan Rachats.
+        if (! $simulation) {
+            $passages->failed($e);
+        }
+
+        throw $e;
     } finally {
         if ($simulation) {
             DB::rollBack();
         }
+    }
+    if (! $simulation) {
+        $passages->succeeded($errors, $report['cout_usd']);
     }
 
     $path = 'rachats/veille-'.$startedAt->format('Ymd-His').($simulation ? '-simulation' : '').'.json';
@@ -331,6 +351,7 @@ if (config('veille_entreprises.planification')) {
     Schedule::command('rachats:veille')->dailyAt('06:30')->timezone($tz)->withoutOverlapping(120);
     Schedule::command('rachats:resume')->dailyAt('07:45')->timezone($tz);
     Schedule::command('rachats:resume --hebdo')->weeklyOn(1, '08:00')->timezone($tz);
+    Schedule::command('rachats:controle')->dailyAt('08:30')->timezone($tz);
 }
 
 Artisan::command('rachats:google-autoriser', function (GoogleSheet $sheet) {
@@ -372,9 +393,14 @@ Artisan::command('rachats:webhook', function (RachatsBot $bot) {
     $this->info($result ? "Webhook Lucan Rachats enregistré : {$url}" : 'Échec : vérifie RACHATS_BOT_TOKEN et l\'URL HTTPS.');
 })->purpose('Veille Rachat : déclare le webhook du bot Lucan Rachats auprès de Telegram');
 
-Artisan::command('rachats:resume {--hebdo : annonces de cession de la semaine (sinon procédures collectives depuis hier)}', function (Alerts $alerts) {
+Artisan::command('rachats:resume {--hebdo : annonces de cession de la semaine, toujours envoyé avec l\'état de la veille (sinon procédures collectives depuis hier, seulement s\'il y en a)}', function (Alerts $alerts, Passages $passages) {
     $result = $this->option('hebdo')
-        ? $alerts->summary('a_vendre', now()->subWeek())
+        ? $alerts->summary('a_vendre', now()->subWeek(), $passages->weekState())
         : $alerts->summary('difficulte', now()->subDay());
     $this->info("Résumé envoyé : {$result}.");
 })->purpose('Veille Rachat : résumé quotidien ou hebdomadaire sur le bot Lucan Rachats');
+
+Artisan::command('rachats:controle', function (Passages $passages) {
+    // Planifié à 08:30 : la veille de 06:30 doit avoir laissé une trace, sinon alerte sur le bot.
+    $this->info($passages->checkToday() ? 'Veille passée aujourd\'hui.' : 'Aucun passage aujourd\'hui : alerte envoyée.');
+})->purpose('Veille Rachat : alerte sur le bot Lucan Rachats si la veille du matin n\'a pas tourné');

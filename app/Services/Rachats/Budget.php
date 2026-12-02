@@ -45,6 +45,8 @@ class Budget
         $spent = $this->spentThisMonth();
         $max = (float) config('veille_entreprises.max_usd_par_mois');
         if ($spent + $estimate <= $max) {
+            $this->warnOnce($spent, $max);
+
             return true;
         }
 
@@ -56,5 +58,17 @@ class Budget
         }
 
         return false;
+    }
+
+    /** Avertissement à 80 % du budget : un seul message par mois. */
+    private function warnOnce(float $spent, float $max): void
+    {
+        $threshold = (float) config('veille_entreprises.budget_avertissement_pct');
+        if ($max <= 0 || $spent < $max * $threshold / 100 || Setting::get('rachats.budget.avertissement') === now()->format('Y-m')) {
+            return;
+        }
+        Setting::put('rachats.budget.avertissement', now()->format('Y-m'));
+        $this->bot->send('⚠️ <b>Budget IA de la veille Rachat à '.round($spent / $max * 100).' %</b> : '.number_format($spent, 2, ',', ' ').' $ dépensés sur '
+            .number_format($max, 2, ',', ' ').' $ ce mois-ci. Pause automatique à 100 %.');
     }
 }
