@@ -42,14 +42,15 @@ class AlertMails
                 $headers = MimeParser::parse($meta['headers']."\r\n\r\n");
                 $messageId = (string) $headers->messageId();
                 $subject = (string) $headers->header('subject');
-                if ($messageId === '' || in_array($messageId, $knownMessageIds, true) || self::isReply($subject)) {
+                $from = (string) ($headers->from()['email'] ?? '');
+                if ($messageId === '' || in_array($messageId, $knownMessageIds, true) || self::isReply($subject) || self::isExcludedSender($from)) {
                     continue;
                 }
                 $knownMessageIds[] = $messageId;
                 $mails[] = [
                     'box' => $box,
                     'message_id' => $messageId,
-                    'from' => (string) ($headers->from()['email'] ?? ''),
+                    'from' => $from,
                     'subject' => $subject,
                     'received_at' => (string) $headers->header('date'),
                     'text' => MimeParser::parse($mailbox->fetchRaw($meta['uid']))->text,
@@ -60,6 +61,15 @@ class AlertMails
         }
 
         return $mails;
+    }
+
+    /** Expéditeur exclu de la veille (domaine ou sous-domaine de la liste) : le mail n'est pas lu. */
+    public static function isExcludedSender(string $email): bool
+    {
+        $domain = strtolower((string) substr(strrchr($email, '@') ?: '', 1));
+
+        return $domain !== '' && collect((array) config('veille_entreprises.sources.mails.expediteurs_exclus'))
+            ->contains(fn (string $excluded) => $domain === $excluded || str_ends_with($domain, '.'.$excluded));
     }
 
     public static function isReply(string $subject): bool

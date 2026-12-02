@@ -6,6 +6,7 @@ use App\Models\AcquisitionSignal;
 use App\Models\AcquisitionTarget;
 use App\Models\Setting;
 use App\Services\Rachats\Collector;
+use App\Services\Rachats\Sources\AlertMails;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -197,6 +198,14 @@ class RachatsCollectorTest extends TestCase
         $offer = AcquisitionTarget::where('listing_key', 'aspaj|https://www.aspaj.fr/annonce/conserverie/')->firstOrFail();
         $this->assertSame(['difficulte', 'aj_mj', '84', 'prioritaire'], [$offer->type, $offer->source, $offer->department, $offer->zone]);
         $this->assertSame(2, AcquisitionTarget::count());
+    }
+
+    public function test_flippa_alert_mails_are_never_read(): void
+    {
+        $this->assertTrue(AlertMails::isExcludedSender('notifications@flippa.com'));
+        $this->assertTrue(AlertMails::isExcludedSender('Deals@Mail.Flippa.com'));
+        $this->assertFalse(AlertMails::isExcludedSender('news@emailing.fusacq.com'));
+        $this->assertFalse(AlertMails::isExcludedSender('contact@notflippa.com'));
     }
 
     public function test_alert_mail_listings_are_extracted_once_and_deduplicated_by_reference(): void

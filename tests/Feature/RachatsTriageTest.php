@@ -156,6 +156,48 @@ class RachatsTriageTest extends TestCase
         $this->assertSame(['ecarte', 'autre', '59', 'hors_zone', 'hors zone'], [$listing->refresh()->status, $listing->sector, $listing->department, $listing->zone, $listing->details['tri']['raison']]);
     }
 
+    public function test_listing_without_ebe_and_with_revenue_under_one_million_is_discarded_before_the_triage(): void
+    {
+        $this->fakeClaude();
+        $small = $this->listing('fusacq.com|petite', ['revenue' => 650_000]);
+        $big = $this->listing('fusacq.com|grosse', ['revenue' => 1_200_000]);
+        $unknown = $this->listing('fusacq.com|inconnue', ['revenue' => null]);
+
+        app(Triage::class)->run();
+
+        $this->assertSame(['ecarte', 'filtre', 'annonce sans EBE, CA sous 1 M€'], [$small->refresh()->status, $small->details['tri']['par'], $small->details['tri']['raison']]);
+        $this->assertSame(['nouveau', 'nouveau'], [$big->refresh()->status, $unknown->refresh()->status], 'CA au seuil ou inconnu : passe au tri');
+        Http::assertSentCount(2); // deux tris, aucun pour la petite annonce
+    }
+
+    public function test_website_is_searched_only_in_agrifood_leisure_or_other_sector_with_ebe_at_threshold_and_never_without_siren(): void
+    {
+        $this->answer = ['pertinent' => true, 'secteur' => 'agroalimentaire', 'departement' => '84', 'raison' => 'Gardée'];
+        $this->fakeClaude();
+        $leisure = $this->target(['sector' => 'loisirs', 'ebe' => null, 'ebe_source' => 'inconnu'], '222222222');
+        $otherRich = $this->target(['sector' => 'autre', 'ebe' => 250_000], '333333333');
+        $otherUnknown = $this->target(['sector' => 'autre', 'ebe' => null, 'ebe_source' => 'inconnu'], '444444444');
+        $otherOld = $this->target(['sector' => 'autre', 'ebe' => 150_000, 'ebe_source' => 'comptes_anciens', 'accounts_year' => '2021'], '555555555');
+        $anonymous = $this->listing('fusacq.com|anonyme', ['revenue' => 3_000_000]);
+
+        app(Triage::class)->run();
+
+        $this->assertNotNull($leisure->refresh()->website);
+        $this->assertNotNull($otherRich->refresh()->website);
+        $this->assertSame([null, 'non cherché (secteur « autre » sans EBE connu au seuil)'], [$otherUnknown->refresh()->website, $otherUnknown->details['site']['statut']]);
+        $this->assertSame([null, 'nouveau'], [$otherOld->refresh()->website, $otherOld->status], 'EBE connu sous 200 k€ : gardée, site non cherché');
+        $this->assertSame(['nouveau', null], [$anonymous->refresh()->status, $anonymous->website]);
+        $this->assertSame(2, AgentRun::where('agent', 'rachats-site')->count(), 'site cherché pour les loisirs et le secteur « autre » à 250 k€ seulement');
+    }
+
+    private function listing(string $key, array $attributes): AcquisitionTarget
+    {
+        return AcquisitionTarget::create($attributes + [
+            'listing_key' => $key, 'name' => 'Annonce '.$key, 'type' => 'a_vendre', 'source' => 'annonce', 'department' => '84', 'zone' => 'prioritaire',
+            'ebe' => null, 'ebe_source' => 'inconnu', 'enriched_at' => now(), 'details' => ['annonce' => ['titre' => $key]],
+        ]);
+    }
+
     private function atelierBio(): AcquisitionTarget
     {
         return $this->target([

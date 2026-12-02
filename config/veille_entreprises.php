@@ -14,6 +14,8 @@ return [
     'ebe_min' => 200_000,
     // Secteur « autre » seulement : dernier EBE connu, même ancien, sous ce seuil → écartée au filtre.
     'ebe_min_autre' => 100_000,
+    // Annonce de cession sans EBE : écartée au filtre si son CA connu est sous ce montant.
+    'annonce_ca_min' => 1_000_000,
 
     'apport' => ['min' => 800_000, 'max' => 1_100_000],
 
@@ -99,6 +101,8 @@ return [
             'libelle' => 'Agent/Veille cessions',
             'premier_passage_jours' => 30,
             'max_caracteres' => 15000,
+            // Jamais lus (02/12/2026) : Flippa, micro-entreprises en ligne à l'étranger.
+            'expediteurs_exclus' => ['flippa.com'],
         ],
     ],
 
@@ -233,6 +237,10 @@ return [
         // Site officiel trouvé par le grand modèle avec la recherche web ; une seule page d'accueil lue ensuite.
         'recherches_web_max' => 2,
         'cout_estime_site_usd' => 0.05,
+        // Site cherché seulement dans ces secteurs, et en secteur « autre » si l'EBE connu atteint ce montant.
+        // Jamais pour une annonce anonyme (sans SIREN).
+        'site_secteurs' => ['agroalimentaire', 'loisirs'],
+        'site_ebe_min_autre' => 200_000,
         // Pages d'annuaires et de registres : jamais retenues comme site de l'entreprise.
         'domaines_exclus' => [
             'societe.com', 'pappers.fr', 'infogreffe.fr', 'verif.com', 'manageo.fr', 'annuaire-entreprises.data.gouv.fr',

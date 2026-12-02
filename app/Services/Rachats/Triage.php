@@ -81,6 +81,7 @@ class Triage
             $target->siren === null => [null, null],
             $company === null => [null, ['statut' => 'fiche introuvable']],
             ! Enricher::ebeUnknownOrEnough($target) => [null, ['statut' => 'non cherché (EBE sous le seuil)']],
+            ! self::wantsWebsite($target) => [null, ['statut' => 'non cherché (secteur « autre » sans EBE connu au seuil)']],
             default => $this->website($company),
         };
         $target->update([
@@ -106,9 +107,27 @@ class Triage
                 && $target->ebe !== null && $target->ebe < $minOther => 'secteur autre : dernier EBE connu sous '.($minOther / 1000).' k€',
             in_array($target->ebe_source, ['comptes_publies', 'annonce'], true) && $target->ebe !== null && $target->ebe < $min => 'EBE connu sous '.($min / 1000).' k€',
             $target->ebe_source === 'fouille' && $target->ebe_high !== null && $target->ebe_high < $min => 'fouille : EBE estimé sous '.($min / 1000).' k€',
+            $target->source === 'annonce' && $target->ebe === null && $target->ebe_low === null && $target->revenue !== null
+                && $target->revenue < (int) config('veille_entreprises.annonce_ca_min') => 'annonce sans EBE, CA sous '.(config('veille_entreprises.annonce_ca_min') / 1_000_000).' M€',
             ($financing['finançable'] ?? null) === 'non' && ! $financing['prix_estime'] => 'prix hors capacité de financement',
             default => null,
         };
+    }
+
+    /**
+     * Recherche du site (environ 0,09 $) : agroalimentaire et loisirs ; secteur « autre » seulement avec un EBE
+     * connu au seuil. Une annonce anonyme (sans SIREN) n'est jamais cherchée.
+     */
+    public static function wantsWebsite(AcquisitionTarget $target): bool
+    {
+        if ($target->siren === null) {
+            return false;
+        }
+        if (in_array($target->sector, (array) config('veille_entreprises.enrichissement.site_secteurs'), true)) {
+            return true;
+        }
+
+        return $target->sector === 'autre' && $target->ebe !== null && $target->ebe >= (int) config('veille_entreprises.enrichissement.site_ebe_min_autre');
     }
 
     /** Cible écartée : gardée en base, jamais montrée, avec qui l'a écartée et pourquoi. */
